@@ -2,6 +2,8 @@
 
 > Quackaging your macros
 
+macroduck lets you safely distribute your gold-quality macros for fun and profit.
+
 ![Scrooge McDuck](https://media.giphy.com/media/13yNFN1TlNCjC0/200w.gif)
 
 ## Why
@@ -13,7 +15,7 @@ Sharing DuckDB SQL macros has usually meant choosing one of two approaches.
 1. **Share SQL scripts.** Scripts are easy to publish. Fetching them at runtime depends on live URLs and executes whatever SQL they serve. Running persistent `CREATE MACRO` statements also changes the database and requires a writable connection.
 2. **Maintain a C++ extension.** This gives users a native extension binary, but extension authors have to maintain C++ wrappers and a DuckDB build setup alongside their SQL.
 
-`macroduck` fills that gap while DuckDB evolves.
+`macroduck` fills that gap while DuckDB evolves. I concede, a several-MiB binary extension to simply load a few KB of macro SQL is possibly a little heavy handed. Despite that, there's some advantages.
 
 - **Author in pure SQL.** Keep macros in `.sql` files and tests in `.test` files. With the prebuilt `macroduck` and `duckdb` CLIs, you can validate and test locally without a C++ compiler. `macroduck` generates the C++ wrapper for DuckDB 2.0+ and the GitHub Actions workflow can compile extensions for multiple platforms.
 - **Native distribution model**: Ship a whole library of macros as a single `.duckdb_extension` via DuckDB Community Extensions or your own private repository. Users run `INSTALL` and `LOAD`, and DuckDB fetches the matching binary for their version and platform.
