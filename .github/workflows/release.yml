@@ -72,7 +72,7 @@ jobs:
           if-no-files-found: error
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
+    if: github.ref_type == 'tag' && startsWith(github.ref_name, 'v')
     needs: build
     runs-on: ubuntu-24.04
     permissions:
@@ -81,20 +81,24 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-        with:
-          fetch-depth: 0
 
       - uses: actions/download-artifact@v4
         with:
-          path: artifacts
+          pattern: macroduck-*
+          path: release
+          merge-multiple: true
 
       - name: Stage assets and checksums
         env:
           TAG: ${{ github.ref_name }}
         run: |
           set -euo pipefail
-          mkdir -p release
-          find artifacts -type f -name 'macroduck-*' -exec cp {} release/ \;
+          for asset in macroduck-linux-amd64 macroduck-linux-arm64 macroduck-osx-arm64 macroduck-windows-amd64.exe; do
+            if [ ! -s "release/${asset}" ]; then
+              echo "Missing or empty release binary: ${asset}" >&2
+              exit 1
+            fi
+          done
           git archive --format=tar.gz --prefix=macroduck/ "${TAG}" -o "release/macroduck-${TAG}-src.tar.gz"
           (cd release && sha256sum macroduck-* > SHA256SUMS.txt)
           ls -lh release
