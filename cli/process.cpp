@@ -9,6 +9,7 @@
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
+#include <thread>
 #include <windows.h>
 #else
 #include <fcntl.h>
@@ -89,6 +90,9 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 	SetHandleInformation(out_read, HANDLE_FLAG_INHERIT, 0);
 	SetHandleInformation(err_read, HANDLE_FLAG_INHERIT, 0);
 
+	HANDLE nul_in = CreateFileA("NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, OPEN_EXISTING,
+	                            FILE_ATTRIBUTE_NORMAL, nullptr);
+
 	std::string cmdline;
 	for (std::size_t i = 0; i < args.size(); ++i) {
 		if (i > 0) cmdline.push_back(' ');
@@ -100,7 +104,7 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 	si.dwFlags = STARTF_USESTDHANDLES;
 	si.hStdOutput = out_write;
 	si.hStdError = err_write;
-	si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+	si.hStdInput = (nul_in != INVALID_HANDLE_VALUE) ? nul_in : GetStdHandle(STD_INPUT_HANDLE);
 
 	PROCESS_INFORMATION pi {};
 	std::string cwd_str = cwd.string();
@@ -116,6 +120,9 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 	                                    &pi);
 	CloseHandle(out_write);
 	CloseHandle(err_write);
+	if (nul_in != INVALID_HANDLE_VALUE) {
+		CloseHandle(nul_in);
+	}
 
 	if (!created) {
 		res.error = "CreateProcessA failed for '" + args[0] + "'";
@@ -124,8 +131,10 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 		return res;
 	}
 
+	// Drain stdout and stderr concurrently to avoid pipe-buffer deadlocks.
+	std::thread err_reader([&]() { res.stderr_text = read_pipe_all(err_read); });
 	res.stdout_text = read_pipe_all(out_read);
-	res.stderr_text = read_pipe_all(err_read);
+	err_reader.join();
 	CloseHandle(out_read);
 	CloseHandle(err_read);
 
@@ -156,6 +165,20 @@ void set_nonblocking(int fd) {
 	}
 }
 
+void write_all_stderr(const char *s, std::size_t len) {
+	while (len > 0) {
+		const ssize_t n = ::write(STDERR_FILENO, s, len);
+		if (n > 0) {
+			s += n;
+			len -= static_cast<std::size_t>(n);
+		} else if (n < 0 && errno == EINTR) {
+			continue;
+		} else {
+			break;
+		}
+	}
+}
+
 } // namespace
 
 ProcessResult run_process(const std::vector<std::string> &args, const std::filesystem::path &cwd) {
@@ -178,6 +201,15 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 		return res;
 	}
 
+	// Prepare argv and cwd string before fork() so the child performs no heap allocations.
+	std::vector<char *> argv;
+	argv.reserve(args.size() + 1);
+	for (const auto &arg : args) {
+		argv.push_back(const_cast<char *>(arg.c_str()));
+	}
+	argv.push_back(nullptr);
+	const std::string cwd_str = cwd.empty() ? std::string {} : cwd.string();
+
 	const pid_t pid = ::fork();
 	if (pid < 0) {
 		res.error = std::string("fork() failed: ") + std::strerror(errno);
@@ -189,6 +221,13 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 	}
 
 	if (pid == 0) {
+		const int devnull = ::open("/dev/null", O_RDONLY);
+		if (devnull >= 0) {
+			::dup2(devnull, STDIN_FILENO);
+			if (devnull != STDIN_FILENO) {
+				::close(devnull);
+			}
+		}
 		::dup2(out_pipe[1], STDOUT_FILENO);
 		::dup2(err_pipe[1], STDERR_FILENO);
 		close_fd(out_pipe[0]);
@@ -196,32 +235,18 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 		close_fd(err_pipe[0]);
 		close_fd(err_pipe[1]);
 
-		if (!cwd.empty()) {
-			if (::chdir(cwd.c_str()) != 0) {
-				const char *msg = "macroduck: chdir failed\n";
-				const ssize_t ignored = ::write(STDERR_FILENO, msg, std::strlen(msg));
-				(void)ignored;
+		if (!cwd_str.empty()) {
+			if (::chdir(cwd_str.c_str()) != 0) {
+				constexpr char msg[] = "macroduck: chdir failed\n";
+				write_all_stderr(msg, sizeof(msg) - 1);
 				::_exit(127);
 			}
 		}
 
-		std::vector<char *> argv;
-		argv.reserve(args.size() + 1);
-		for (const auto &arg : args) {
-			argv.push_back(const_cast<char *>(arg.c_str()));
-		}
-		argv.push_back(nullptr);
-
 		::execvp(argv[0], argv.data());
-		const char *err = std::strerror(errno);
-		const ssize_t ignored1 = ::write(STDERR_FILENO, argv[0], std::strlen(argv[0]));
-		const ssize_t ignored2 = ::write(STDERR_FILENO, ": ", 2);
-		const ssize_t ignored3 = ::write(STDERR_FILENO, err, std::strlen(err));
-		const ssize_t ignored4 = ::write(STDERR_FILENO, "\n", 1);
-		(void)ignored1;
-		(void)ignored2;
-		(void)ignored3;
-		(void)ignored4;
+		write_all_stderr(argv[0], std::strlen(argv[0]));
+		constexpr char suffix[] = ": execvp failed\n";
+		write_all_stderr(suffix, sizeof(suffix) - 1);
 		::_exit(127);
 	}
 
@@ -253,7 +278,11 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 			break;
 		}
 
-		auto drain = [&](int &fd, std::string &target) {
+		auto drain = [&](int &fd, short revents, std::string &target) {
+			if (revents & POLLNVAL) {
+				fd = -1;
+				return;
+			}
 			for (;;) {
 				const ssize_t n = ::read(fd, buf.data(), buf.size());
 				if (n > 0) {
@@ -272,11 +301,11 @@ ProcessResult run_process(const std::vector<std::string> &args, const std::files
 			}
 		};
 
-		if (out_idx >= 0 && (fds[out_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
-			drain(out_pipe[0], res.stdout_text);
+		if (out_idx >= 0 && (fds[out_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+			drain(out_pipe[0], fds[out_idx].revents, res.stdout_text);
 		}
-		if (err_idx >= 0 && (fds[err_idx].revents & (POLLIN | POLLHUP | POLLERR))) {
-			drain(err_pipe[0], res.stderr_text);
+		if (err_idx >= 0 && (fds[err_idx].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) {
+			drain(err_pipe[0], fds[err_idx].revents, res.stderr_text);
 		}
 	}
 

@@ -58,8 +58,8 @@ int main(int argc, char **argv) {
 		macroduck::cli::InitOptions opts;
 		for (std::size_t i = 0; i < args.size(); ++i) {
 			const std::string &a = args[i];
-			std::string val;
 			if (a == "--dir") {
+				std::string val;
 				if (!take_flag_value(args, i, val)) return 1;
 				opts.dir = val;
 			} else if (a == "--description") {
@@ -99,6 +99,7 @@ int main(int argc, char **argv) {
 
 	if (cmd == "check") {
 		macroduck::cli::CheckOptions opts;
+		bool dir_set = false;
 		for (std::size_t i = 0; i < args.size(); ++i) {
 			const std::string &a = args[i];
 			if (a == "--duckdb") {
@@ -108,8 +109,12 @@ int main(int argc, char **argv) {
 			} else if (!a.empty() && a[0] == '-') {
 				std::cerr << "error: unknown flag '" << a << "'\n";
 				return 1;
-			} else {
+			} else if (!dir_set) {
 				opts.dir = a;
+				dir_set = true;
+			} else {
+				std::cerr << "error: unexpected positional argument '" << a << "'\n";
+				return 1;
 			}
 		}
 		return macroduck::cli::cmd_check(opts);
@@ -117,19 +122,24 @@ int main(int argc, char **argv) {
 
 	if (cmd == "test") {
 		macroduck::cli::TestOptions opts;
+		bool dir_set = false;
 		for (std::size_t i = 0; i < args.size(); ++i) {
 			const std::string &a = args[i];
-			std::string val;
 			if (a == "--duckdb") {
 				if (!take_flag_value(args, i, opts.duckdb_bin)) return 1;
 			} else if (a == "--extension") {
+				std::string val;
 				if (!take_flag_value(args, i, val)) return 1;
 				opts.extension_path = val;
 			} else if (!a.empty() && a[0] == '-') {
 				std::cerr << "error: unknown flag '" << a << "'\n";
 				return 1;
-			} else {
+			} else if (!dir_set) {
 				opts.dir = a;
+				dir_set = true;
+			} else {
+				std::cerr << "error: unexpected positional argument '" << a << "'\n";
+				return 1;
 			}
 		}
 		return macroduck::cli::cmd_test(opts);
@@ -137,10 +147,11 @@ int main(int argc, char **argv) {
 
 	if (cmd == "description") {
 		macroduck::cli::DescriptionOptions opts;
+		bool dir_set = false;
 		for (std::size_t i = 0; i < args.size(); ++i) {
 			const std::string &a = args[i];
-			std::string val;
 			if (a == "--out") {
+				std::string val;
 				if (!take_flag_value(args, i, val)) return 1;
 				opts.out_path = val;
 			} else if (a == "--ref") {
@@ -152,8 +163,12 @@ int main(int argc, char **argv) {
 			} else if (!a.empty() && a[0] == '-') {
 				std::cerr << "error: unknown flag '" << a << "'\n";
 				return 1;
-			} else {
+			} else if (!dir_set) {
 				opts.dir = a;
+				dir_set = true;
+			} else {
+				std::cerr << "error: unexpected positional argument '" << a << "'\n";
+				return 1;
 			}
 		}
 		return macroduck::cli::cmd_description(opts);

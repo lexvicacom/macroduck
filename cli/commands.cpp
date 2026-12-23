@@ -3,14 +3,15 @@
 #include "process.hpp"
 #include "sqllogictest.hpp"
 #include "toml_mini.hpp"
+#include "util.hpp"
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
+#include <cstdio>
 #include <filesystem>
-#include <fstream>
 #include <iostream>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace macroduck::cli {
@@ -18,80 +19,223 @@ namespace {
 
 namespace fs = std::filesystem;
 
-std::string read_text(const fs::path &path) {
-	std::ifstream in(path, std::ios::binary);
-	std::ostringstream oss;
-	oss << in.rdbuf();
-	return oss.str();
-}
-
-bool write_text(const fs::path &path, const std::string &content, std::string &err) {
-	std::error_code ec;
-	if (path.has_parent_path()) {
-		fs::create_directories(path.parent_path(), ec);
-		if (ec) {
-			err = "failed to create directory " + path.parent_path().string() + ": " + ec.message();
-			return false;
-		}
-	}
-	std::ofstream out(path, std::ios::binary | std::ios::trunc);
-	if (!out) {
-		err = "failed to write file " + path.string();
-		return false;
-	}
-	out << content;
-	return true;
-}
-
-std::string yaml_quote(const std::string &s) {
+std::string yaml_quote(std::string_view s) {
 	std::string out = "\"";
 	for (const char ch : s) {
-		if (ch == '\\' || ch == '"') {
-			out.push_back('\\');
+		const auto uch = static_cast<unsigned char>(ch);
+		switch (uch) {
+		case '\\':
+			out += "\\\\";
+			break;
+		case '"':
+			out += "\\\"";
+			break;
+		case '\n':
+			out += "\\n";
+			break;
+		case '\r':
+			out += "\\r";
+			break;
+		case '\t':
+			out += "\\t";
+			break;
+		default:
+			if (uch < 0x20) {
+				char hex[8];
+				std::snprintf(hex, sizeof(hex), "\\x%02x", static_cast<unsigned int>(uch));
+				out += hex;
+			} else {
+				out.push_back(static_cast<char>(uch));
+			}
+			break;
 		}
-		out.push_back(ch);
 	}
 	out.push_back('"');
 	return out;
 }
 
-std::string to_lower(std::string s) {
-	std::transform(s.begin(), s.end(), s.begin(),
-	               [](unsigned char ch) { return static_cast<char>(std::tolower(ch)); });
-	return s;
+bool is_safe_plain_yaml_scalar(std::string_view s) {
+	if (s.empty()) {
+		return false;
+	}
+	const std::string low = to_lower_ascii(std::string(s));
+	if (low == "true" || low == "false" || low == "null" || low == "yes" || low == "no" || low == "on" ||
+	    low == "off" || low == "~") {
+		return false;
+	}
+	const char first = s.front();
+	if (first == '-' || first == '?' || first == ':' || first == '.') {
+		return false;
+	}
+	for (const char ch : s) {
+		const auto uch = static_cast<unsigned char>(ch);
+		const bool ok = std::isalnum(uch) || uch == '_' || uch == '-' || uch == '.' || uch == '/' || uch == '+';
+		if (!ok) {
+			return false;
+		}
+	}
+	return true;
 }
 
-// Strip SQL line/block comments and string literals to inspect statement keywords safely.
-std::vector<std::string> split_sql_statement_prefixes(const std::string &sql) {
-	std::vector<std::string> statements;
-	std::string current;
+std::string yaml_scalar(std::string_view s) {
+	return is_safe_plain_yaml_scalar(s) ? std::string(s) : yaml_quote(s);
+}
+
+std::string cmake_quote(std::string_view s) {
+	std::string out = "\"";
+	for (const char ch : s) {
+		switch (ch) {
+		case '\\':
+			out += "\\\\";
+			break;
+		case '"':
+			out += "\\\"";
+			break;
+		case '$':
+			out += "\\$";
+			break;
+		case '\n':
+			out += "\\n";
+			break;
+		case '\r':
+			out += "\\r";
+			break;
+		case '\t':
+			out += "\\t";
+			break;
+		default:
+			out.push_back(ch);
+			break;
+		}
+	}
+	out.push_back('"');
+	return out;
+}
+
+bool is_ident_start(unsigned char ch) {
+	return std::isalpha(ch) || ch == '_' || ch >= 0x80;
+}
+
+bool is_ident_char(unsigned char ch) {
+	return std::isalnum(ch) || ch == '_' || ch >= 0x80;
+}
+
+// Match dollar-quote delimiter ($tag$ or $$) starting at sql[pos].
+bool match_dollar_quote_delim(const std::string &sql, std::size_t pos, std::string &delim) {
+	if (pos >= sql.size() || sql[pos] != '$') {
+		return false;
+	}
+	std::size_t j = pos + 1;
+	if (j < sql.size() && sql[j] == '$') {
+		delim = "$$";
+		return true;
+	}
+	if (j >= sql.size() || !is_ident_start(static_cast<unsigned char>(sql[j]))) {
+		return false;
+	}
+	++j;
+	while (j < sql.size() && is_ident_char(static_cast<unsigned char>(sql[j]))) {
+		++j;
+	}
+	if (j < sql.size() && sql[j] == '$') {
+		delim = sql.substr(pos, j - pos + 1);
+		return true;
+	}
+	return false;
+}
+
+bool tokenize_sql_statements(const std::string &sql,
+                             std::vector<std::vector<std::string>> &statements,
+                             std::string &error) {
+	statements.clear();
+	std::vector<std::string> current;
 	const std::size_t n = sql.size();
 	std::size_t i = 0;
 
 	while (i < n) {
-		const char ch = sql[i];
+		const unsigned char uch = static_cast<unsigned char>(sql[i]);
+		if (std::isspace(uch)) {
+			++i;
+			continue;
+		}
+
 		// Line comment: -- ... \n
-		if (ch == '-' && i + 1 < n && sql[i + 1] == '-') {
+		if (sql[i] == '-' && i + 1 < n && sql[i + 1] == '-') {
 			i += 2;
 			while (i < n && sql[i] != '\n') {
 				++i;
 			}
-			current.push_back(' ');
 			continue;
 		}
-		// Block comment: /* ... */
-		if (ch == '/' && i + 1 < n && sql[i + 1] == '*') {
+
+		// Nested block comment: /* ... /* ... */ ... */
+		if (sql[i] == '/' && i + 1 < n && sql[i + 1] == '*') {
 			i += 2;
-			while (i + 1 < n && !(sql[i] == '*' && sql[i + 1] == '/')) {
+			std::size_t depth = 1;
+			while (i + 1 < n && depth > 0) {
+				if (sql[i] == '/' && sql[i + 1] == '*') {
+					++depth;
+					i += 2;
+				} else if (sql[i] == '*' && sql[i + 1] == '/') {
+					--depth;
+					i += 2;
+				} else {
+					++i;
+				}
+			}
+			if (depth > 0) {
+				error = "unterminated block comment";
+				return false;
+			}
+			continue;
+		}
+
+		// Dollar-quoted string literal: $$...$$ or $tag$...$tag$
+		std::string dollar_delim;
+		if (sql[i] == '$' && match_dollar_quote_delim(sql, i, dollar_delim)) {
+			const std::size_t body_start = i + dollar_delim.size();
+			const std::size_t end_pos = sql.find(dollar_delim, body_start);
+			if (end_pos == std::string::npos) {
+				error = "unterminated dollar-quoted string literal";
+				return false;
+			}
+			current.emplace_back("''");
+			i = end_pos + dollar_delim.size();
+			continue;
+		}
+
+		// Backslash-escaped string literal: e'...' or E'...'
+		if ((sql[i] == 'e' || sql[i] == 'E') && i + 1 < n && sql[i + 1] == '\'') {
+			i += 2;
+			bool closed = false;
+			while (i < n) {
+				if (sql[i] == '\\') {
+					i += 2;
+					continue;
+				}
+				if (sql[i] == '\'' && i + 1 < n && sql[i + 1] == '\'') {
+					i += 2;
+					continue;
+				}
+				if (sql[i] == '\'') {
+					++i;
+					closed = true;
+					break;
+				}
 				++i;
 			}
-			i = (i + 1 < n) ? i + 2 : n;
-			current.push_back(' ');
+			if (!closed) {
+				error = "unterminated escaped string literal";
+				return false;
+			}
+			current.emplace_back("''");
 			continue;
 		}
-		// Single-quoted string literal
-		if (ch == '\'') {
+
+		// Standard single-quoted string literal: '...'
+		if (sql[i] == '\'') {
 			++i;
+			bool closed = false;
 			while (i < n) {
 				if (sql[i] == '\'' && i + 1 < n && sql[i + 1] == '\'') {
 					i += 2;
@@ -99,16 +243,23 @@ std::vector<std::string> split_sql_statement_prefixes(const std::string &sql) {
 				}
 				if (sql[i] == '\'') {
 					++i;
+					closed = true;
 					break;
 				}
 				++i;
 			}
-			current += " '' ";
+			if (!closed) {
+				error = "unterminated string literal";
+				return false;
+			}
+			current.emplace_back("''");
 			continue;
 		}
-		// Double-quoted identifier
-		if (ch == '"') {
+
+		// Double-quoted identifier: "..."
+		if (sql[i] == '"') {
 			++i;
+			bool closed = false;
 			while (i < n) {
 				if (sql[i] == '"' && i + 1 < n && sql[i + 1] == '"') {
 					i += 2;
@@ -116,39 +267,61 @@ std::vector<std::string> split_sql_statement_prefixes(const std::string &sql) {
 				}
 				if (sql[i] == '"') {
 					++i;
+					closed = true;
 					break;
 				}
 				++i;
 			}
-			current += " \"\" ";
+			if (!closed) {
+				error = "unterminated quoted identifier";
+				return false;
+			}
+			current.emplace_back("\"ident\"");
 			continue;
 		}
-		if (ch == ';') {
-			statements.push_back(std::move(current));
-			current.clear();
+
+		if (sql[i] == ';') {
+			if (!current.empty()) {
+				statements.push_back(std::move(current));
+				current.clear();
+			}
 			++i;
 			continue;
 		}
-		current.push_back(ch);
+
+		if (sql[i] == '.' || sql[i] == '(' || sql[i] == ')' || sql[i] == ',') {
+			current.emplace_back(1, sql[i]);
+			++i;
+			continue;
+		}
+
+		if (is_ident_char(uch)) {
+			const std::size_t start = i;
+			++i;
+			while (i < n && is_ident_char(static_cast<unsigned char>(sql[i]))) {
+				++i;
+			}
+			current.push_back(to_lower_ascii(sql.substr(start, i - start)));
+			continue;
+		}
+
+		// Any other operator/punctuation character.
+		current.emplace_back(1, sql[i]);
 		++i;
 	}
+
 	if (!current.empty()) {
 		statements.push_back(std::move(current));
 	}
-	return statements;
+	return true;
 }
 
-bool is_create_macro_statement(const std::string &stmt) {
-	std::istringstream iss(stmt);
-	std::vector<std::string> toks;
-	std::string tok;
-	while (iss >> tok && toks.size() < 8) {
-		toks.push_back(to_lower(tok));
-	}
+bool validate_create_macro_tokens(const std::vector<std::string> &toks, std::string &error) {
 	if (toks.empty()) {
-		return true; // whitespace/comment only
+		return true;
 	}
 	if (toks[0] != "create") {
+		error = "non-macro statement detected (macroduck extensions may only contain CREATE MACRO / CREATE TABLE MACRO statements)";
 		return false;
 	}
 	std::size_t idx = 1;
@@ -161,7 +334,30 @@ bool is_create_macro_statement(const std::string &stmt) {
 	if (idx < toks.size() && toks[idx] == "table") {
 		++idx;
 	}
-	return idx < toks.size() && (toks[idx] == "macro" || toks[idx] == "function");
+	if (idx >= toks.size() || (toks[idx] != "macro" && toks[idx] != "function")) {
+		error = "non-macro statement detected (macroduck extensions may only contain CREATE MACRO / CREATE TABLE MACRO statements)";
+		return false;
+	}
+	++idx;
+	if (idx + 2 < toks.size() && toks[idx] == "if" && toks[idx + 1] == "not" && toks[idx + 2] == "exists") {
+		idx += 3;
+	}
+	if (idx >= toks.size()) {
+		error = "incomplete CREATE MACRO statement";
+		return false;
+	}
+
+	// Count qualification dots in the macro name before '(' (e.g., schema.name vs catalog.schema.name).
+	std::size_t dots = 0;
+	while (idx + 2 < toks.size() && toks[idx + 1] == ".") {
+		++dots;
+		idx += 2;
+	}
+	if (dots >= 2) {
+		error = "catalog-qualified macro names are not allowed";
+		return false;
+	}
+	return true;
 }
 
 std::vector<fs::path> resolve_sql_files(const fs::path &dir, const Manifest &manifest) {
@@ -199,12 +395,188 @@ bool load_project_manifest(const fs::path &dir, Manifest &out, std::string &erro
 	return true;
 }
 
-std::string build_cmake_sql_list(const std::vector<std::string> &files) {
-	std::ostringstream oss;
-	for (const auto &f : files) {
-		oss << "    " << f << "\n";
+std::string render_init_toml(const InitOptions &options, const std::vector<std::string> &sql_files) {
+	std::ostringstream toml;
+	toml << "[extension]\n";
+	toml << "name = " << quote_toml_string(options.name) << "\n";
+	toml << "version = \"0.1.0\"\n";
+	toml << "description = " << quote_toml_string(options.description) << "\n";
+	toml << "license = " << quote_toml_string(options.license) << "\n";
+	toml << "maintainers = [" << quote_toml_string(options.maintainer) << "]\n";
+	toml << "sql_files = [";
+	for (std::size_t i = 0; i < sql_files.size(); ++i) {
+		if (i > 0) toml << ", ";
+		toml << quote_toml_string(sql_files[i]);
 	}
-	return oss.str();
+	toml << "]\n";
+	toml << "dedicated_schema = " << (options.dedicated_schema ? "true" : "false") << "\n\n";
+	toml << "[repo]\n";
+	toml << "github = " << quote_toml_string(options.repo_github) << "\n";
+	toml << "ref = \"main\"\n\n";
+	toml << "[docs]\n";
+	toml << "hello_world = \"\"\"\n";
+	toml << "SELECT " << options.name << "_hello('world');\n";
+	toml << "\"\"\"\n";
+	toml << "extended_description = " << quote_toml_string(options.description) << "\n";
+	return toml.str();
+}
+
+std::string render_init_cmake(const InitOptions &options, const std::vector<std::string> &sql_files) {
+	std::ostringstream cmake;
+	cmake << "cmake_minimum_required(VERSION 3.20)\n\n";
+	cmake << "if(DEFINED MACRODUCK_SOURCE_DIR AND EXISTS \"${MACRODUCK_SOURCE_DIR}/cmake/macroduck.cmake\")\n";
+	cmake << "    include(\"${MACRODUCK_SOURCE_DIR}/cmake/macroduck.cmake\")\n";
+	cmake << "else()\n";
+	cmake << "    include(FetchContent)\n";
+	cmake << "    FetchContent_Declare(\n";
+	cmake << "        macroduck\n";
+	const bool is_tag = !options.macroduck_ref.empty() && options.macroduck_ref[0] == 'v';
+	if (is_tag) {
+		cmake << "        URL https://github.com/" << options.macroduck_repo << "/releases/download/"
+		      << options.macroduck_ref << "/macroduck-" << options.macroduck_ref << "-src.tar.gz\n";
+	} else {
+		cmake << "        URL https://github.com/" << options.macroduck_repo << "/archive/" << options.macroduck_ref
+		      << ".tar.gz\n";
+	}
+	if (!options.macroduck_sha256.empty()) {
+		cmake << "        URL_HASH SHA256=" << options.macroduck_sha256 << "\n";
+	} else if (is_tag) {
+		cmake << "        # URL_HASH SHA256=<paste from release SHA256SUMS.txt>\n";
+	}
+	cmake << "        DOWNLOAD_EXTRACT_TIMESTAMP TRUE\n";
+	cmake << "    )\n";
+	cmake << "    FetchContent_MakeAvailable(macroduck)\n";
+	cmake << "endif()\n\n";
+	cmake << "macroduck_sql_extension(\n";
+	cmake << "    NAME " << options.name << "\n";
+	cmake << "    VERSION \"0.1.0\"\n";
+	cmake << "    DESCRIPTION " << cmake_quote(options.description) << "\n";
+	if (options.dedicated_schema) {
+		cmake << "    DEDICATED_SCHEMA\n";
+	}
+	cmake << "    SQL_FILES\n";
+	for (const auto &f : sql_files) {
+		cmake << "    " << f << "\n";
+	}
+	cmake << ")\n";
+	return cmake.str();
+}
+
+std::string render_init_makefile(const InitOptions &options) {
+	std::ostringstream mk;
+	mk << "PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))\n";
+	mk << "EXT_NAME=" << options.name << "\n";
+	mk << "EXT_CONFIG=$(PROJ_DIR)extension_config.cmake\n\n";
+	mk << "CI_TOOLS_DIR ?= $(PROJ_DIR)extension-ci-tools\n";
+	mk << "include $(CI_TOOLS_DIR)/makefiles/duckdb_extension.Makefile\n";
+	return mk.str();
+}
+
+std::string render_init_extension_config(const InitOptions &options) {
+	std::ostringstream cfg;
+	cfg << "duckdb_extension_load(" << options.name << "\n";
+	cfg << "    SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}\n";
+	cfg << "    LOAD_TESTS\n";
+	cfg << ")\n";
+	return cfg.str();
+}
+
+std::string render_init_sql(const InitOptions &options) {
+	std::ostringstream sql;
+	sql << "-- Define your DuckDB SQL macros here.\n";
+	sql << "-- Only CREATE MACRO and CREATE TABLE MACRO statements are allowed.\n\n";
+	sql << "CREATE MACRO " << options.name << "_hello(name) AS 'Hello, ' || name || '!';\n";
+	return sql.str();
+}
+
+std::string render_init_test(const InitOptions &options) {
+	std::ostringstream test;
+	test << "# name: test/sql/" << options.name << ".test\n";
+	test << "# group: [" << options.name << "]\n\n";
+	test << "require " << options.name << "\n\n";
+	test << "query I\n";
+	test << "SELECT " << options.name << "_hello('DuckDB');\n";
+	test << "----\n";
+	test << "Hello, DuckDB!\n";
+	return test.str();
+}
+
+std::string render_init_workflow(const InitOptions &options) {
+	std::ostringstream wf;
+	wf << "name: ci\n\n";
+	wf << "on:\n";
+	wf << "  push:\n";
+	wf << "    branches: [main]\n";
+	wf << "    tags: ['v*']\n";
+	wf << "  pull_request:\n\n";
+	wf << "jobs:\n";
+	wf << "  extension:\n";
+	wf << "    uses: " << options.macroduck_repo << "/.github/workflows/sql_extension.yml@" << options.macroduck_ref
+	   << "\n";
+	wf << "    with:\n";
+	wf << "      extension_name: " << options.name << "\n";
+	wf << "      macroduck_ref: " << yaml_scalar(options.macroduck_ref) << "\n";
+	wf << "      run_native_build: ${{ github.ref_type == 'tag' }}\n";
+	wf << "      # publish_release: true       # Attach binaries to GitHub Release (requires permissions: contents: write)\n";
+	wf << "      # generate_description: true  # Emit commented description.yml artifact for community-extensions\n";
+	wf << R"CI(
+  # To self-sign releases, leave publish_release disabled and uncomment this job.
+  # Adapt scripts/package_release.py for your extension name and build platforms:
+  # https://github.com/AlexJReid/duckdb-x12-scanner/blob/5956a67df1dc290bf487a401fdf80fc1c45e47f5/scripts/package_release.py
+  # Store the private key in the DUCKDB_EXTENSION_SIGNING_PK Actions secret.
+  # signed_release:
+  #   if: github.event_name == 'push' && github.ref_type == 'tag'
+  #   needs: extension
+  #   runs-on: ubuntu-24.04
+  #   permissions:
+  #     contents: write
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #       with:
+  #         persist-credentials: false
+  #     - uses: actions/download-artifact@v4
+  #       with:
+)CI";
+	wf << "  #         pattern: " << options.name << "-*-extension-*\n";
+	wf << R"CI(  #         path: artifacts
+  #     - name: Sign and package extension binaries
+  #       env:
+  #         DUCKDB_EXTENSION_SIGNING_PK: ${{ secrets.DUCKDB_EXTENSION_SIGNING_PK }}
+  #       run: |
+  #         # Match the DuckDB version and platforms used by the extension job.
+  #         python3 scripts/package_release.py 2.0.1 linux_amd64 linux_arm64 osx_arm64 windows_amd64
+  #         tar -czf release/extension-repository.tar.gz -C release/repository .
+  #     - name: Publish signed assets
+  #       env:
+  #         GH_TOKEN: ${{ github.token }}
+  #         TAG: ${{ github.ref_name }}
+  #       run: |
+  #         assets=(release/*.duckdb_extension release/extension-repository.tar.gz)
+  #         if gh release view -- "$TAG" >/dev/null; then
+  #           gh release upload --clobber -- "$TAG" "${assets[@]}"
+  #         else
+  #           gh release create --verify-tag --generate-notes -- "$TAG" "${assets[@]}"
+  #         fi
+)CI";
+	return wf.str();
+}
+
+std::string render_init_readme(const InitOptions &options) {
+	std::ostringstream readme;
+	readme << "# " << options.name << "\n\n";
+	readme << options.description << "\n\n";
+	readme << "## Development\n\n";
+	readme << "See the [MacroDuck repository](https://github.com/lexvicacom/macroduck) "
+	          "for installation and usage instructions.\n\n";
+	readme << "```bash\n";
+	readme << "macroduck check .\n";
+	readme << "macroduck test .\n";
+	readme << "```\n\n";
+	readme << "To generate `description.yml`, run this from the root of your extension fork.\n\n";
+	readme << "```bash\n";
+	readme << "macroduck description . > description.yml\n";
+	readme << "```\n";
+	return readme.str();
 }
 
 } // namespace
@@ -225,6 +597,19 @@ bool is_valid_extension_name(const std::string &name) {
 	return true;
 }
 
+bool validate_macro_sql_text(const std::string &sql, std::string &error) {
+	std::vector<std::vector<std::string>> statements;
+	if (!tokenize_sql_statements(sql, statements, error)) {
+		return false;
+	}
+	for (const auto &stmt : statements) {
+		if (!validate_create_macro_tokens(stmt, error)) {
+			return false;
+		}
+	}
+	return true;
+}
+
 int cmd_init(const InitOptions &options) {
 	if (!is_valid_extension_name(options.name)) {
 		std::cerr << "error: extension name '" << options.name << "' must match ^[a-z][a-z0-9_]*$\n";
@@ -238,213 +623,22 @@ int cmd_init(const InitOptions &options) {
 		}
 	}
 
-	std::string err;
 	const std::vector<std::string> sql_files = {"sql/macros.sql"};
+	const std::vector<std::pair<fs::path, std::string>> files = {
+	    {target_dir / "macroduck.toml", render_init_toml(options, sql_files)},
+	    {target_dir / "CMakeLists.txt", render_init_cmake(options, sql_files)},
+	    {target_dir / "Makefile", render_init_makefile(options)},
+	    {target_dir / "extension_config.cmake", render_init_extension_config(options)},
+	    {target_dir / "sql/macros.sql", render_init_sql(options)},
+	    {target_dir / "test/sql" / (options.name + ".test"), render_init_test(options)},
+	    {target_dir / ".github/workflows/ci.yml", render_init_workflow(options)},
+	    {target_dir / ".gitignore", "build/\nduckdb/\nextension-ci-tools/\n*.duckdb\n*.duckdb.wal\n"},
+	    {target_dir / "README.md", render_init_readme(options)},
+	};
 
-	{
-		std::ostringstream toml;
-		toml << "[extension]\n";
-		toml << "name = \"" << options.name << "\"\n";
-		toml << "version = \"0.1.0\"\n";
-		toml << "description = \"" << options.description << "\"\n";
-		toml << "license = \"" << options.license << "\"\n";
-		toml << "maintainers = [\"" << options.maintainer << "\"]\n";
-		toml << "sql_files = [\"sql/macros.sql\"]\n";
-		toml << "dedicated_schema = " << (options.dedicated_schema ? "true" : "false") << "\n\n";
-		toml << "[repo]\n";
-		toml << "github = \"" << options.repo_github << "\"\n";
-		toml << "ref = \"main\"\n\n";
-		toml << "[docs]\n";
-		toml << "hello_world = \"\"\"\n";
-		toml << "SELECT " << options.name << "_hello('world');\n";
-		toml << "\"\"\"\n";
-		toml << "extended_description = \"" << options.description << "\"\n";
-		if (!write_text(target_dir / "macroduck.toml", toml.str(), err)) {
-			std::cerr << "error: " << err << "\n";
-			return 1;
-		}
-	}
-
-	{
-		std::ostringstream cmake;
-		cmake << "cmake_minimum_required(VERSION 3.20)\n\n";
-		cmake << "if(DEFINED MACRODUCK_SOURCE_DIR AND EXISTS \"${MACRODUCK_SOURCE_DIR}/cmake/macroduck.cmake\")\n";
-		cmake << "    include(\"${MACRODUCK_SOURCE_DIR}/cmake/macroduck.cmake\")\n";
-		cmake << "else()\n";
-		cmake << "    include(FetchContent)\n";
-		cmake << "    FetchContent_Declare(\n";
-		cmake << "        macroduck\n";
-		const bool is_tag = !options.macroduck_ref.empty() && options.macroduck_ref[0] == 'v';
-		if (is_tag) {
-			cmake << "        URL https://github.com/" << options.macroduck_repo << "/releases/download/"
-			      << options.macroduck_ref << "/macroduck-" << options.macroduck_ref << "-src.tar.gz\n";
-		} else {
-			cmake << "        URL https://github.com/" << options.macroduck_repo << "/archive/"
-			      << options.macroduck_ref << ".tar.gz\n";
-		}
-		if (!options.macroduck_sha256.empty()) {
-			cmake << "        URL_HASH SHA256=" << options.macroduck_sha256 << "\n";
-		} else if (is_tag) {
-			cmake << "        # URL_HASH SHA256=<paste from release SHA256SUMS.txt>\n";
-		}
-		cmake << "        DOWNLOAD_EXTRACT_TIMESTAMP TRUE\n";
-		cmake << "    )\n";
-		cmake << "    FetchContent_MakeAvailable(macroduck)\n";
-		cmake << "endif()\n\n";
-		cmake << "macroduck_sql_extension(\n";
-		cmake << "    NAME " << options.name << "\n";
-		cmake << "    VERSION \"0.1.0\"\n";
-		cmake << "    DESCRIPTION \"" << options.description << "\"\n";
-		if (options.dedicated_schema) {
-			cmake << "    DEDICATED_SCHEMA\n";
-		}
-		cmake << "    SQL_FILES\n";
-		cmake << build_cmake_sql_list(sql_files);
-		cmake << ")\n";
-		if (!write_text(target_dir / "CMakeLists.txt", cmake.str(), err)) {
-			std::cerr << "error: " << err << "\n";
-			return 1;
-		}
-	}
-
-	{
-		std::ostringstream mk;
-		mk << "PROJ_DIR := $(dir $(abspath $(lastword $(MAKEFILE_LIST))))\n";
-		mk << "EXT_NAME=" << options.name << "\n";
-		mk << "EXT_CONFIG=$(PROJ_DIR)extension_config.cmake\n\n";
-		mk << "CI_TOOLS_DIR ?= $(PROJ_DIR)extension-ci-tools\n";
-		mk << "include $(CI_TOOLS_DIR)/makefiles/duckdb_extension.Makefile\n";
-		if (!write_text(target_dir / "Makefile", mk.str(), err)) {
-			std::cerr << "error: " << err << "\n";
-			return 1;
-		}
-	}
-
-	{
-		std::ostringstream cfg;
-		cfg << "duckdb_extension_load(" << options.name << "\n";
-		cfg << "    SOURCE_DIR ${CMAKE_CURRENT_LIST_DIR}\n";
-		cfg << "    LOAD_TESTS\n";
-		cfg << ")\n";
-		if (!write_text(target_dir / "extension_config.cmake", cfg.str(), err)) {
-			std::cerr << "error: " << err << "\n";
-			return 1;
-		}
-	}
-
-	{
-		std::ostringstream sql;
-		sql << "-- Define your DuckDB SQL macros here.\n";
-		sql << "-- Only CREATE MACRO and CREATE TABLE MACRO statements are allowed.\n\n";
-		sql << "CREATE MACRO " << options.name << "_hello(name) AS 'Hello, ' || name || '!';\n";
-		if (!write_text(target_dir / "sql/macros.sql", sql.str(), err)) {
-			std::cerr << "error: " << err << "\n";
-			return 1;
-		}
-	}
-
-	{
-		std::ostringstream test;
-		test << "# name: test/sql/" << options.name << ".test\n";
-		test << "# group: [" << options.name << "]\n\n";
-		test << "require " << options.name << "\n\n";
-		test << "query I\n";
-		test << "SELECT " << options.name << "_hello('DuckDB');\n";
-		test << "----\n";
-		test << "Hello, DuckDB!\n";
-		if (!write_text(target_dir / "test/sql" / (options.name + ".test"), test.str(), err)) {
-			std::cerr << "error: " << err << "\n";
-			return 1;
-		}
-	}
-
-	{
-		std::ostringstream wf;
-		wf << "name: ci\n\n";
-		wf << "on:\n";
-		wf << "  push:\n";
-		wf << "    branches: [main]\n";
-		wf << "    tags: ['v*']\n";
-		wf << "  pull_request:\n\n";
-		wf << "jobs:\n";
-		wf << "  extension:\n";
-		wf << "    uses: " << options.macroduck_repo << "/.github/workflows/sql_extension.yml@"
-		   << options.macroduck_ref << "\n";
-		wf << "    with:\n";
-		wf << "      extension_name: " << options.name << "\n";
-		wf << "      macroduck_ref: " << options.macroduck_ref << "\n";
-		wf << "      run_native_build: ${{ github.ref_type == 'tag' }}\n";
-		wf << "      # publish_release: true       # Attach binaries to GitHub Release (requires permissions: contents: write)\n";
-		wf << "      # generate_description: true  # Emit commented description.yml artifact for community-extensions\n";
-		wf << R"CI(
-  # To self-sign releases, leave publish_release disabled and uncomment this job.
-  # Adapt scripts/package_release.py for your extension name and build platforms:
-  # https://github.com/AlexJReid/duckdb-x12-scanner/blob/5956a67df1dc290bf487a401fdf80fc1c45e47f5/scripts/package_release.py
-  # Store the private key in the DUCKDB_EXTENSION_SIGNING_PK Actions secret.
-  # signed_release:
-  #   if: github.event_name == 'push' && github.ref_type == 'tag'
-  #   needs: extension
-  #   runs-on: ubuntu-24.04
-  #   permissions:
-  #     contents: write
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #       with:
-  #         persist-credentials: false
-  #     - uses: actions/download-artifact@v4
-  #       with:
-)CI";
-		wf << "  #         pattern: " << options.name << "-*-extension-*\n";
-		wf << R"CI(  #         path: artifacts
-  #     - name: Sign and package extension binaries
-  #       env:
-  #         DUCKDB_EXTENSION_SIGNING_PK: ${{ secrets.DUCKDB_EXTENSION_SIGNING_PK }}
-  #       run: |
-  #         # Match the DuckDB version and platforms used by the extension job.
-  #         python3 scripts/package_release.py 2.0.1 linux_amd64 linux_arm64 osx_arm64 windows_amd64
-  #         tar -czf release/extension-repository.tar.gz -C release/repository .
-  #     - name: Publish signed assets
-  #       env:
-  #         GH_TOKEN: ${{ github.token }}
-  #         TAG: ${{ github.ref_name }}
-  #       run: |
-  #         assets=(release/*.duckdb_extension release/extension-repository.tar.gz)
-  #         if gh release view -- "$TAG" >/dev/null; then
-  #           gh release upload --clobber -- "$TAG" "${assets[@]}"
-  #         else
-  #           gh release create --verify-tag --generate-notes -- "$TAG" "${assets[@]}"
-  #         fi
-)CI";
-		if (!write_text(target_dir / ".github/workflows/ci.yml", wf.str(), err)) {
-			std::cerr << "error: " << err << "\n";
-			return 1;
-		}
-	}
-
-	{
-		const std::string gi = "build/\nduckdb/\nextension-ci-tools/\n*.duckdb\n*.duckdb.wal\n";
-		if (!write_text(target_dir / ".gitignore", gi, err)) {
-			std::cerr << "error: " << err << "\n";
-			return 1;
-		}
-	}
-
-	{
-		std::ostringstream readme;
-		readme << "# " << options.name << "\n\n";
-		readme << options.description << "\n\n";
-		readme << "## Development\n\n";
-		readme << "See the [MacroDuck repository](https://github.com/lexvicacom/macroduck) "
-		          "for installation and usage instructions.\n\n";
-		readme << "```bash\n";
-		readme << "macroduck check .\n";
-		readme << "macroduck test .\n";
-		readme << "```\n\n";
-		readme << "To generate `description.yml`, run this from the root of your extension fork.\n\n";
-		readme << "```bash\n";
-		readme << "macroduck description . > description.yml\n";
-		readme << "```\n";
-		if (!write_text(target_dir / "README.md", readme.str(), err)) {
+	std::string err;
+	for (const auto &[path, content] : files) {
+		if (!write_file_text(path, content, err)) {
 			std::cerr << "error: " << err << "\n";
 			return 1;
 		}
@@ -459,7 +653,7 @@ int cmd_init(const InitOptions &options) {
 			std::cerr << "error: failed to generate description.yml: " << err << "\n";
 			return 1;
 		}
-		if (!write_text(target_dir / "description.yml", yml, err)) {
+		if (!write_file_text(target_dir / "description.yml", yml, err)) {
 			std::cerr << "error: " << err << "\n";
 			return 1;
 		}
@@ -505,29 +699,29 @@ int cmd_check(const CheckOptions &options) {
 			std::cerr << "error: SQL file does not exist: " << sql_file.string() << "\n";
 			return 1;
 		}
-		const std::string content = read_text(sql_file);
-		const auto stmts = split_sql_statement_prefixes(content);
-		for (const auto &stmt : stmts) {
-			if (!is_create_macro_statement(stmt)) {
-				std::cerr << "error: non-macro statement detected in " << sql_file.string() << "\n";
-				std::cerr << "  macroduck extensions may only contain CREATE MACRO / CREATE TABLE MACRO statements.\n";
-				return 1;
-			}
+		std::string content;
+		if (!read_file_text(sql_file, content, err)) {
+			std::cerr << "error: " << err << "\n";
+			return 1;
+		}
+		std::string sql_err;
+		if (!validate_macro_sql_text(content, sql_err)) {
+			std::cerr << "error: invalid SQL in " << sql_file.string() << ": " << sql_err << "\n";
+			return 1;
 		}
 		combined << content << "\n";
 	}
 
 	if (options.run_duckdb) {
-		const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-		const fs::path tmp_sql = fs::temp_directory_path() / ("macroduck_check_" + std::to_string(now) + ".sql");
+		TempDir tmp("macroduck_check");
+		const fs::path tmp_sql = tmp.path / "combined.sql";
 		std::string write_err;
-		if (!write_text(tmp_sql, combined.str(), write_err)) {
+		if (!write_file_text(tmp_sql, combined.str(), write_err)) {
 			std::cerr << "error: " << write_err << "\n";
 			return 1;
 		}
-		const auto proc = run_process({options.duckdb_bin, ":memory:", "-bail", "-batch", "-no-init", "-f", tmp_sql.string()});
-		std::error_code ec;
-		fs::remove(tmp_sql, ec);
+		const auto proc =
+		    run_process({options.duckdb_bin, ":memory:", "-bail", "-batch", "-no-init", "-f", tmp_sql.string()});
 		if (!proc.error.empty() || proc.exit_code != 0) {
 			std::cerr << "error: DuckDB validation failed:\n"
 			          << (proc.error.empty() ? proc.stderr_text : proc.error) << "\n";
@@ -595,8 +789,10 @@ int cmd_test(const TestOptions &options) {
 	return total_failed == 0 ? 0 : 1;
 }
 
-static std::string render_description_yml(const DescriptionOptions &options, const Manifest &manifest,
-                                          const std::string &repo_ref, std::string &error) {
+static std::string render_description_yml(const DescriptionOptions &options,
+                                          const Manifest &manifest,
+                                          const std::string &repo_ref,
+                                          std::string &error) {
 	if (!is_valid_extension_name(manifest.name)) {
 		error = "invalid extension name '" + manifest.name + "'";
 		return {};
@@ -625,10 +821,10 @@ static std::string render_description_yml(const DescriptionOptions &options, con
 	out << "extension:\n";
 	out << "  name: " << manifest.name << "\n";
 	out << "  description: " << yaml_quote(manifest.description) << "\n";
-	out << "  version: " << version << "\n";
+	out << "  version: " << yaml_scalar(version) << "\n";
 	out << "  language: SQL & C++\n";
 	out << "  build: cmake\n";
-	out << "  license: " << manifest.license << "\n";
+	out << "  license: " << yaml_scalar(manifest.license) << "\n";
 	if (!manifest.excluded_platforms.empty()) {
 		out << "  excluded_platforms: " << yaml_quote(manifest.excluded_platforms) << "\n";
 	}
@@ -645,16 +841,16 @@ static std::string render_description_yml(const DescriptionOptions &options, con
 		}
 		out << "\n";
 		for (const auto &m : manifest.maintainers) {
-			out << "    - " << m << "\n";
+			out << "    - " << yaml_scalar(m) << "\n";
 		}
 	}
 	out << "\nrepo:\n";
-	out << "  github: " << manifest.repo_github;
+	out << "  github: " << yaml_scalar(manifest.repo_github);
 	if (options.with_comments && has_placeholder(manifest.repo_github, "your-extension")) {
 		out << " # EDIT: replace with your owner/repo";
 	}
 	out << "\n";
-	out << "  ref: " << repo_ref;
+	out << "  ref: " << yaml_scalar(repo_ref);
 	if (options.with_comments && repo_ref == "main") {
 		out << " # EDIT: replace with a full 40-char commit SHA before submitting";
 	}
@@ -670,7 +866,7 @@ static std::string render_description_yml(const DescriptionOptions &options, con
 			std::istringstream iss(manifest.docs_hello_world);
 			std::string line;
 			while (std::getline(iss, line)) {
-				out << "    " << line << "\n";
+				out << "    " << strip_trailing_cr(std::move(line)) << "\n";
 			}
 		}
 		if (!manifest.docs_extended_description.empty()) {
@@ -682,7 +878,7 @@ static std::string render_description_yml(const DescriptionOptions &options, con
 			std::istringstream iss(manifest.docs_extended_description);
 			std::string line;
 			while (std::getline(iss, line)) {
-				out << "    " << line << "\n";
+				out << "    " << strip_trailing_cr(std::move(line)) << "\n";
 			}
 		}
 	}
@@ -743,7 +939,7 @@ int cmd_description(const DescriptionOptions &options) {
 		std::cout << yml;
 		return 0;
 	}
-	if (!write_text(options.out_path, yml, err)) {
+	if (!write_file_text(options.out_path, yml, err)) {
 		std::cerr << "error: " << err << "\n";
 		return 1;
 	}

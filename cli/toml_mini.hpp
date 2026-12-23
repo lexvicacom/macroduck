@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace macroduck::cli {
@@ -29,6 +30,7 @@ struct ParseResult {
 	Manifest manifest;
 };
 
+std::string quote_toml_string(std::string_view s);
 ParseResult parse_manifest_string(const std::string &content, const std::string &source_name = "<memory>");
 ParseResult load_manifest_file(const std::filesystem::path &path);
 

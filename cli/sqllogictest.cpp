@@ -1,28 +1,16 @@
 #include "sqllogictest.hpp"
 
 #include "process.hpp"
+#include "util.hpp"
 
 #include <algorithm>
 #include <cctype>
-#include <chrono>
-#include <fstream>
 #include <sstream>
+#include <string_view>
 #include <vector>
 
 namespace macroduck::cli {
 namespace {
-
-std::string trim(const std::string &s) {
-	std::size_t start = 0;
-	while (start < s.size() && std::isspace(static_cast<unsigned char>(s[start]))) {
-		++start;
-	}
-	std::size_t end = s.size();
-	while (end > start && std::isspace(static_cast<unsigned char>(s[end - 1]))) {
-		--end;
-	}
-	return s.substr(start, end - start);
-}
 
 std::vector<std::string> split_ws(const std::string &s) {
 	std::vector<std::string> out;
@@ -34,19 +22,25 @@ std::vector<std::string> split_ws(const std::string &s) {
 	return out;
 }
 
-std::string strip_trailing_cr(std::string s) {
-	if (!s.empty() && s.back() == '\r') {
-		s.pop_back();
-	}
-	return s;
-}
-
 std::string escape_sql_literal(const std::string &s) {
 	std::string out;
 	out.reserve(s.size() + 2);
 	for (const char ch : s) {
 		if (ch == '\'') {
 			out += "''";
+		} else {
+			out.push_back(ch);
+		}
+	}
+	return out;
+}
+
+std::string escape_sql_ident(const std::string &s) {
+	std::string out;
+	out.reserve(s.size() + 2);
+	for (const char ch : s) {
+		if (ch == '"') {
+			out += "\"\"";
 		} else {
 			out.push_back(ch);
 		}
@@ -70,17 +64,85 @@ std::string trim_trailing_newlines(std::string s) {
 	return s;
 }
 
-std::vector<std::string> split_output_lines(const std::string &text) {
-	std::vector<std::string> out;
+// Split DuckDB -list stdout into rows, stripping only the final row's line terminator
+// so trailing empty-string rows are preserved.
+std::vector<std::string> split_duckdb_stdout_lines(const std::string &text) {
 	if (text.empty()) {
-		return out;
+		return {};
 	}
-	std::istringstream iss(text);
-	std::string line;
-	while (std::getline(iss, line)) {
-		out.push_back(strip_trailing_cr(std::move(line)));
+	std::string_view sv(text);
+	if (!sv.empty() && sv.back() == '\n') {
+		sv.remove_suffix(1);
+		if (!sv.empty() && sv.back() == '\r') {
+			sv.remove_suffix(1);
+		}
+	}
+	std::vector<std::string> out;
+	std::size_t start = 0;
+	for (;;) {
+		const std::size_t nl = sv.find('\n', start);
+		if (nl == std::string_view::npos) {
+			out.push_back(strip_trailing_cr(std::string(sv.substr(start))));
+			break;
+		}
+		out.push_back(strip_trailing_cr(std::string(sv.substr(start, nl - start))));
+		start = nl + 1;
 	}
 	return out;
+}
+
+std::string normalize_expected_row_cells(const std::string &line) {
+	std::string out;
+	std::size_t start = 0;
+	bool first = true;
+	for (;;) {
+		if (!first) {
+			out.push_back('\t');
+		}
+		first = false;
+		const std::size_t tab = line.find('\t', start);
+		const std::string cell =
+		    (tab == std::string::npos) ? line.substr(start) : line.substr(start, tab - start);
+		if (cell != "(empty)") {
+			out += cell;
+		}
+		if (tab == std::string::npos) {
+			break;
+		}
+		start = tab + 1;
+	}
+	return out;
+}
+
+std::vector<std::string> normalize_expected_rows(const std::vector<std::string> &raw_expected, std::size_t num_cols) {
+	std::vector<std::string> rows;
+	bool any_tabs = false;
+	for (const auto &line : raw_expected) {
+		if (line.find('\t') != std::string::npos) {
+			any_tabs = true;
+			break;
+		}
+	}
+
+	// Support classic sqllogictest one-value-per-line formatting for multi-column queries.
+	if (num_cols > 1 && !raw_expected.empty() && !any_tabs && (raw_expected.size() % num_cols == 0)) {
+		rows.reserve(raw_expected.size() / num_cols);
+		for (std::size_t i = 0; i < raw_expected.size(); i += num_cols) {
+			std::string combined;
+			for (std::size_t c = 0; c < num_cols; ++c) {
+				if (c > 0) combined.push_back('\t');
+				combined += raw_expected[i + c];
+			}
+			rows.push_back(normalize_expected_row_cells(combined));
+		}
+		return rows;
+	}
+
+	rows.reserve(raw_expected.size());
+	for (const auto &line : raw_expected) {
+		rows.push_back(normalize_expected_row_cells(line));
+	}
+	return rows;
 }
 
 std::vector<std::string> normalize_valuesort(const std::vector<std::string> &lines) {
@@ -114,35 +176,140 @@ std::string format_diff(const std::vector<std::string> &expected, const std::vec
 	return oss.str();
 }
 
-void write_file_strict(const std::filesystem::path &path, const std::string &content) {
-	std::ofstream out(path, std::ios::binary | std::ios::trunc);
-	out << content;
+bool is_valid_col_types(const std::string &col_types) {
+	if (col_types.empty()) {
+		return false;
+	}
+	for (const char ch : col_types) {
+		const char up = static_cast<char>(std::toupper(static_cast<unsigned char>(ch)));
+		if (up != 'I' && up != 'R' && up != 'T' && up != 'A') {
+			return false;
+		}
+	}
+	return true;
 }
 
-std::string read_file_text(const std::filesystem::path &path) {
-	std::ifstream in(path, std::ios::binary);
-	std::ostringstream oss;
-	oss << in.rdbuf();
-	return oss.str();
+bool match_dollar_delim(const std::string &sql, std::size_t pos, std::string &delim) {
+	if (pos >= sql.size() || sql[pos] != '$') {
+		return false;
+	}
+	std::size_t j = pos + 1;
+	if (j < sql.size() && sql[j] == '$') {
+		delim = "$$";
+		return true;
+	}
+	if (j >= sql.size() || !(std::isalpha(static_cast<unsigned char>(sql[j])) || sql[j] == '_')) {
+		return false;
+	}
+	++j;
+	while (j < sql.size() && (std::isalnum(static_cast<unsigned char>(sql[j])) || sql[j] == '_')) {
+		++j;
+	}
+	if (j < sql.size() && sql[j] == '$') {
+		delim = sql.substr(pos, j - pos + 1);
+		return true;
+	}
+	return false;
 }
 
-struct TempWorkspace {
-	std::filesystem::path dir;
-	explicit TempWorkspace(const std::string &prefix) {
-		const auto now = std::chrono::steady_clock::now().time_since_epoch().count();
-		dir = std::filesystem::temp_directory_path() / (prefix + "_" + std::to_string(now));
-		std::filesystem::create_directories(dir);
+// Ensure SQL ends with a top-level semicolon outside comments/literals.
+std::string ensure_semicolon(const std::string &raw_sql) {
+	const std::string sql = trim(raw_sql);
+	if (sql.empty()) {
+		return sql;
 	}
-	~TempWorkspace() {
-		std::error_code ec;
-		std::filesystem::remove_all(dir, ec);
-	}
-};
 
-std::string ensure_semicolon(std::string sql) {
-	sql = trim(sql);
-	if (!sql.empty() && sql.back() != ';') {
-		sql.push_back(';');
+	bool saw_token = false;
+	bool ends_with_semi = false;
+	const std::size_t n = sql.size();
+	std::size_t i = 0;
+
+	while (i < n) {
+		const unsigned char uch = static_cast<unsigned char>(sql[i]);
+		if (std::isspace(uch)) {
+			++i;
+			continue;
+		}
+		if (sql[i] == '-' && i + 1 < n && sql[i + 1] == '-') {
+			i += 2;
+			while (i < n && sql[i] != '\n') {
+				++i;
+			}
+			continue;
+		}
+		if (sql[i] == '/' && i + 1 < n && sql[i + 1] == '*') {
+			i += 2;
+			std::size_t depth = 1;
+			while (i + 1 < n && depth > 0) {
+				if (sql[i] == '/' && sql[i + 1] == '*') {
+					++depth;
+					i += 2;
+				} else if (sql[i] == '*' && sql[i + 1] == '/') {
+					--depth;
+					i += 2;
+				} else {
+					++i;
+				}
+			}
+			if (depth > 0) {
+				i = n;
+			}
+			continue;
+		}
+		std::string delim;
+		if (sql[i] == '$' && match_dollar_delim(sql, i, delim)) {
+			saw_token = true;
+			ends_with_semi = false;
+			const std::size_t end_pos = sql.find(delim, i + delim.size());
+			i = (end_pos == std::string::npos) ? n : (end_pos + delim.size());
+			continue;
+		}
+		if ((sql[i] == 'e' || sql[i] == 'E') && i + 1 < n && sql[i + 1] == '\'') {
+			saw_token = true;
+			ends_with_semi = false;
+			i += 2;
+			while (i < n) {
+				if (sql[i] == '\\') {
+					i += 2;
+					continue;
+				}
+				if (sql[i] == '\'' && i + 1 < n && sql[i + 1] == '\'') {
+					i += 2;
+					continue;
+				}
+				if (sql[i] == '\'') {
+					++i;
+					break;
+				}
+				++i;
+			}
+			continue;
+		}
+		if (sql[i] == '\'' || sql[i] == '"') {
+			const char q = sql[i++];
+			saw_token = true;
+			ends_with_semi = false;
+			while (i < n) {
+				if (sql[i] == q && i + 1 < n && sql[i + 1] == q) {
+					i += 2;
+					continue;
+				}
+				if (sql[i] == q) {
+					++i;
+					break;
+				}
+				++i;
+			}
+			continue;
+		}
+
+		saw_token = true;
+		ends_with_semi = (sql[i] == ';');
+		++i;
+	}
+
+	if (saw_token && !ends_with_semi) {
+		return sql + "\n;";
 	}
 	return sql;
 }
@@ -159,11 +326,17 @@ SltParseResult parse_sqllogictest(const std::string &content, const std::string 
 	}
 
 	bool skip_mode = false;
+	bool skip_next_record = false;
 	std::size_t i = 0;
 	while (i < lines.size()) {
 		const std::string t = trim(lines[i]);
 		const std::size_t line_no = i + 1;
-		if (t.empty() || t.front() == '#') {
+		if (t.empty()) {
+			skip_next_record = false;
+			++i;
+			continue;
+		}
+		if (t.front() == '#') {
 			++i;
 			continue;
 		}
@@ -175,10 +348,47 @@ SltParseResult parse_sqllogictest(const std::string &content, const std::string 
 		}
 
 		if (tokens[0] == "mode") {
-			if (tokens.size() >= 2 && tokens[1] == "skip") {
+			if (tokens.size() < 2) {
+				res.error = source_name + ":" + std::to_string(line_no) + ": 'mode' expects an argument";
+				return res;
+			}
+			if (tokens[1] == "skip") {
 				skip_mode = true;
-			} else if (tokens.size() >= 2 && tokens[1] == "unskip") {
+			} else if (tokens[1] == "unskip") {
 				skip_mode = false;
+			}
+			++i;
+			continue;
+		}
+
+		if (tokens[0] == "halt") {
+			if (!skip_mode && !skip_next_record) {
+				break;
+			}
+			skip_next_record = false;
+			++i;
+			continue;
+		}
+
+		if (tokens[0] == "hash-threshold") {
+			if (tokens.size() < 2) {
+				res.error = source_name + ":" + std::to_string(line_no) + ": 'hash-threshold' expects a value";
+				return res;
+			}
+			++i;
+			continue;
+		}
+
+		if (tokens[0] == "skipif" || tokens[0] == "onlyif") {
+			if (tokens.size() < 2) {
+				res.error = source_name + ":" + std::to_string(line_no) + ": '" + tokens[0] + "' expects a target";
+				return res;
+			}
+			const std::string target = to_lower_ascii(tokens[1]);
+			if (tokens[0] == "skipif" && target == "duckdb") {
+				skip_next_record = true;
+			} else if (tokens[0] == "onlyif" && target != "duckdb") {
+				skip_next_record = true;
 			}
 			++i;
 			continue;
@@ -189,20 +399,22 @@ SltParseResult parse_sqllogictest(const std::string &content, const std::string 
 				res.error = source_name + ":" + std::to_string(line_no) + ": 'require' expects an extension name";
 				return res;
 			}
-			if (!skip_mode) {
+			if (!skip_mode && !skip_next_record) {
 				SltRecord rec;
 				rec.kind = SltKind::Require;
 				rec.line = line_no;
 				rec.require_ext = tokens[1];
 				res.records.push_back(std::move(rec));
 			}
+			skip_next_record = false;
 			++i;
 			continue;
 		}
 
 		if (tokens[0] == "statement") {
 			if (tokens.size() < 2 || (tokens[1] != "ok" && tokens[1] != "error")) {
-				res.error = source_name + ":" + std::to_string(line_no) + ": expected 'statement ok' or 'statement error'";
+				res.error =
+				    source_name + ":" + std::to_string(line_no) + ": expected 'statement ok' or 'statement error'";
 				return res;
 			}
 			const bool is_error = (tokens[1] == "error");
@@ -228,20 +440,31 @@ SltParseResult parse_sqllogictest(const std::string &content, const std::string 
 				}
 				++i;
 			}
-			if (!skip_mode) {
+			const std::string sql = join_lines(sql_lines);
+			if (trim(sql).empty()) {
+				res.error = source_name + ":" + std::to_string(line_no) + ": 'statement' block has empty SQL";
+				return res;
+			}
+			if (!skip_mode && !skip_next_record) {
 				SltRecord rec;
 				rec.kind = is_error ? SltKind::StatementError : SltKind::StatementOk;
 				rec.line = line_no;
-				rec.sql = join_lines(sql_lines);
+				rec.sql = sql;
 				rec.expected = std::move(expected_lines);
 				res.records.push_back(std::move(rec));
 			}
+			skip_next_record = false;
 			continue;
 		}
 
 		if (tokens[0] == "query") {
 			if (tokens.size() < 2) {
 				res.error = source_name + ":" + std::to_string(line_no) + ": 'query' expects column types";
+				return res;
+			}
+			if (!is_valid_col_types(tokens[1])) {
+				res.error = source_name + ":" + std::to_string(line_no) + ": invalid query column types '" +
+				            tokens[1] + "' (expected characters from I, R, T, A)";
 				return res;
 			}
 			SltRecord rec;
@@ -279,16 +502,31 @@ SltParseResult parse_sqllogictest(const std::string &content, const std::string 
 				}
 				++i;
 			}
-			if (!skip_mode) {
-				rec.sql = join_lines(sql_lines);
+			if (!saw_separator) {
+				res.error =
+				    source_name + ":" + std::to_string(line_no) + ": 'query' block is missing '----' result separator";
+				return res;
+			}
+			rec.sql = join_lines(sql_lines);
+			if (trim(rec.sql).empty()) {
+				res.error = source_name + ":" + std::to_string(line_no) + ": 'query' block has empty SQL";
+				return res;
+			}
+			if (!skip_mode && !skip_next_record) {
 				rec.expected = std::move(expected_lines);
 				res.records.push_back(std::move(rec));
 			}
+			skip_next_record = false;
 			continue;
 		}
 
-		// Skip unrecognized directives (e.g., hash-threshold, skipif) gracefully to the next blank line.
-		++i;
+		if (skip_mode) {
+			++i;
+			continue;
+		}
+
+		res.error = source_name + ":" + std::to_string(line_no) + ": unrecognized directive '" + tokens[0] + "'";
+		return res;
 	}
 
 	res.ok = true;
@@ -299,16 +537,22 @@ SltFileResult run_sqllogictest_file(const std::filesystem::path &test_file, cons
 	SltFileResult result;
 	result.path = test_file;
 
-	const std::string content = read_file_text(test_file);
+	std::string content;
+	std::string io_err;
+	if (!read_file_text(test_file, content, io_err)) {
+		result.failures.push_back({1, io_err});
+		return result;
+	}
+
 	const auto parsed = parse_sqllogictest(content, test_file.string());
 	if (!parsed.ok) {
 		result.failures.push_back({1, parsed.error});
 		return result;
 	}
 
-	TempWorkspace tmp("macroduck_test");
-	const std::filesystem::path db_path = tmp.dir / "test.duckdb";
-	const std::filesystem::path stmt_path = tmp.dir / "stmt.sql";
+	TempDir tmp("macroduck_test");
+	const std::filesystem::path db_path = tmp.path / "test.duckdb";
+	const std::filesystem::path stmt_path = tmp.path / "stmt.sql";
 
 	const bool ext_mode = !options.extension_path.empty();
 	std::string per_invocation_prefix;
@@ -319,19 +563,28 @@ SltFileResult run_sqllogictest_file(const std::filesystem::path &test_file, cons
 	} else {
 		std::ostringstream preload;
 		if (options.dedicated_schema && !options.extension_name.empty()) {
-			preload << "CREATE SCHEMA IF NOT EXISTS " << options.extension_name << ";\n";
-			preload << "USE " << options.extension_name << ";\n";
+			const std::string quoted_schema = "\"" + escape_sql_ident(options.extension_name) + "\"";
+			preload << "CREATE SCHEMA IF NOT EXISTS " << quoted_schema << ";\n";
+			preload << "USE " << quoted_schema << ";\n";
 		}
 		for (const auto &sql_file : options.sql_files) {
-			preload << read_file_text(sql_file) << "\n";
+			std::string sql_text;
+			if (!read_file_text(sql_file, sql_text, io_err)) {
+				result.failures.push_back({1, io_err});
+				return result;
+			}
+			preload << sql_text << "\n";
 		}
 		if (options.dedicated_schema && !options.extension_name.empty()) {
 			preload << "USE main;\n";
 		}
-		const std::filesystem::path preload_path = tmp.dir / "preload.sql";
-		write_file_strict(preload_path, preload.str());
+		const std::filesystem::path preload_path = tmp.path / "preload.sql";
+		if (!write_file_text(preload_path, preload.str(), io_err)) {
+			result.failures.push_back({1, io_err});
+			return result;
+		}
 
-		std::vector<std::string> args = {
+		const std::vector<std::string> args = {
 		    options.duckdb_bin,
 		    db_path.string(),
 		    "-bail",
@@ -354,8 +607,10 @@ SltFileResult run_sqllogictest_file(const std::filesystem::path &test_file, cons
 		}
 	}
 
-	auto run_sql = [&](const std::string &sql, bool list_mode) -> ProcessResult {
-		write_file_strict(stmt_path, per_invocation_prefix + ensure_semicolon(sql) + "\n");
+	auto run_sql = [&](const std::string &sql, bool list_mode, std::string &write_error) -> ProcessResult {
+		if (!write_file_text(stmt_path, per_invocation_prefix + ensure_semicolon(sql) + "\n", write_error)) {
+			return {};
+		}
 		std::vector<std::string> args;
 		args.push_back(options.duckdb_bin);
 		args.push_back(db_path.string());
@@ -384,7 +639,13 @@ SltFileResult run_sqllogictest_file(const std::filesystem::path &test_file, cons
 				++result.skipped;
 				continue;
 			}
-			const auto proc = run_sql("LOAD " + rec.require_ext, false);
+			const std::string load_stmt = "LOAD \"" + escape_sql_ident(rec.require_ext) + "\"";
+			std::string write_err;
+			const auto proc = run_sql(load_stmt, false, write_err);
+			if (!write_err.empty()) {
+				result.failures.push_back({rec.line, write_err});
+				continue;
+			}
 			if (!proc.error.empty() || proc.exit_code != 0) {
 				result.failures.push_back({
 				    rec.line,
@@ -392,13 +653,19 @@ SltFileResult run_sqllogictest_file(const std::filesystem::path &test_file, cons
 				        (proc.error.empty() ? trim_trailing_newlines(proc.stderr_text) : proc.error),
 				});
 			} else {
+				per_invocation_prefix += load_stmt + ";\n";
 				++result.passed;
 			}
 			continue;
 		}
 
 		if (rec.kind == SltKind::StatementOk) {
-			const auto proc = run_sql(rec.sql, false);
+			std::string write_err;
+			const auto proc = run_sql(rec.sql, false, write_err);
+			if (!write_err.empty()) {
+				result.failures.push_back({rec.line, write_err});
+				continue;
+			}
 			if (!proc.error.empty() || proc.exit_code != 0) {
 				result.failures.push_back({
 				    rec.line,
@@ -412,7 +679,12 @@ SltFileResult run_sqllogictest_file(const std::filesystem::path &test_file, cons
 		}
 
 		if (rec.kind == SltKind::StatementError) {
-			const auto proc = run_sql(rec.sql, false);
+			std::string write_err;
+			const auto proc = run_sql(rec.sql, false, write_err);
+			if (!write_err.empty()) {
+				result.failures.push_back({rec.line, write_err});
+				continue;
+			}
 			if (!proc.error.empty()) {
 				result.failures.push_back({rec.line, "failed to invoke duckdb: " + proc.error});
 				continue;
@@ -435,7 +707,12 @@ SltFileResult run_sqllogictest_file(const std::filesystem::path &test_file, cons
 		}
 
 		if (rec.kind == SltKind::Query) {
-			const auto proc = run_sql(rec.sql, true);
+			std::string write_err;
+			const auto proc = run_sql(rec.sql, true, write_err);
+			if (!write_err.empty()) {
+				result.failures.push_back({rec.line, write_err});
+				continue;
+			}
 			if (!proc.error.empty() || proc.exit_code != 0) {
 				result.failures.push_back({
 				    rec.line,
@@ -445,8 +722,8 @@ SltFileResult run_sqllogictest_file(const std::filesystem::path &test_file, cons
 				continue;
 			}
 
-			std::vector<std::string> actual = split_output_lines(trim_trailing_newlines(proc.stdout_text));
-			std::vector<std::string> expected = rec.expected;
+			std::vector<std::string> actual = split_duckdb_stdout_lines(proc.stdout_text);
+			std::vector<std::string> expected = normalize_expected_rows(rec.expected, rec.col_types.size());
 			if (rec.sort_mode == SortMode::RowSort) {
 				std::sort(actual.begin(), actual.end());
 				std::sort(expected.begin(), expected.end());

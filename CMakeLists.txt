@@ -32,6 +32,7 @@ else()
 endif()
 
 add_library(macroduck_cli_lib STATIC
+    cli/util.cpp
     cli/toml_mini.cpp
     cli/process.cpp
     cli/sqllogictest.cpp
@@ -67,6 +68,57 @@ if(BUILD_TESTING)
     )
     target_link_libraries(cli_tests PRIVATE macroduck_cli_lib)
     target_compile_options(cli_tests PRIVATE ${MACRODUCK_WARNINGS})
+    target_compile_definitions(cli_tests PRIVATE
+        "MACRODUCK_CLI_BIN_PATH=\"$<TARGET_FILE:macroduck>\""
+    )
     add_test(NAME cli_tests COMMAND cli_tests)
     add_test(NAME cli_version COMMAND macroduck --version)
+
+    option(MACRODUCK_BUILD_RUNTIME_TESTS "Build runtime unit tests when DuckDB C++ library is available" ON)
+    if(MACRODUCK_BUILD_RUNTIME_TESTS)
+        find_package(DuckDB CONFIG QUIET)
+        if(DuckDB_FOUND)
+            message(STATUS "Found DuckDB C++ package; enabling runtime_tests")
+
+            set(_TEST_SQL_A "${CMAKE_CURRENT_SOURCE_DIR}/examples/sample_macros/sql/scalar_macros.sql")
+            set(_TEST_SQL_B "${CMAKE_CURRENT_SOURCE_DIR}/examples/sample_macros/sql/table_macros.sql")
+            set(_TEST_EMBEDDED_HPP "${CMAKE_CURRENT_BINARY_DIR}/generated/test_embedded_sql.hpp")
+            add_custom_command(
+                OUTPUT "${_TEST_EMBEDDED_HPP}"
+                COMMAND "${CMAKE_COMMAND}"
+                    "-DOUTPUT_HEADER=${_TEST_EMBEDDED_HPP}"
+                    "-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}/examples/sample_macros"
+                    "-DSQL_FILES_PIPE=${_TEST_SQL_A}|${_TEST_SQL_B}"
+                    -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_sql.cmake"
+                DEPENDS
+                    "${_TEST_SQL_A}"
+                    "${_TEST_SQL_B}"
+                    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_sql.cmake"
+                VERBATIM
+            )
+
+            add_executable(runtime_tests
+                tests/runtime_tests.cpp
+                runtime/src/runtime.cpp
+                "${_TEST_EMBEDDED_HPP}"
+            )
+            target_compile_features(runtime_tests PRIVATE cxx_std_20)
+            set_target_properties(runtime_tests PROPERTIES
+                CXX_STANDARD_REQUIRED ON
+                CXX_EXTENSIONS OFF
+            )
+            target_include_directories(runtime_tests PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/runtime/include"
+                "${CMAKE_CURRENT_BINARY_DIR}/generated"
+            )
+            target_include_directories(runtime_tests SYSTEM PRIVATE
+                ${DuckDB_INCLUDE_DIRS}
+            )
+            target_link_libraries(runtime_tests PRIVATE ${DuckDB_LIBRARIES})
+            target_compile_options(runtime_tests PRIVATE ${MACRODUCK_WARNINGS})
+            add_test(NAME runtime_tests COMMAND runtime_tests)
+        else()
+            message(STATUS "DuckDB C++ package not found; skipping runtime_tests")
+        endif()
+    endif()
 endif()

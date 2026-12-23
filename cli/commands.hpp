@@ -40,6 +40,7 @@ struct DescriptionOptions {
 };
 
 bool is_valid_extension_name(const std::string &name);
+bool validate_macro_sql_text(const std::string &sql, std::string &error);
 std::string render_description_yml(const DescriptionOptions &options, std::string &error);
 
 int cmd_init(const InitOptions &options);

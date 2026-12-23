@@ -46,7 +46,7 @@ ctest --test-dir build -C Release --output-on-failure
 ./build/macroduck --version
 ```
 
-Builds derive their version from Git tags or archive metadata. Override it with `-DMACRODUCK_VERSION=0.1.0`.
+Requires CMake 3.20+ and a C++20 compiler. Builds derive their version from Git tags or archive metadata. Override it with `-DMACRODUCK_VERSION=0.1.0`. When a DuckDB 2.0+ C++ package is available, `ctest` also compiles and runs the C++ runtime tests (`-DMACRODUCK_BUILD_RUNTIME_TESTS=OFF` to skip).
 
 ## Quick start
 
@@ -63,6 +63,8 @@ macroduck check ../my_macros
 macroduck test ../my_macros
 ```
 
+SQL files may only contain `CREATE MACRO` and `CREATE TABLE MACRO` statements (without catalogue prefixes). Define overloads in a single comma-separated `CREATE MACRO` statement, and use `--dedicated-schema` (or `DEDICATED_SCHEMA` in CMake) to scope macros to an extension schema.
+
 [examples/sample_macros](examples/sample_macros) shows scalar macros, default and typed parameters, overloads, composition, and table macros working together.
 
 ## Running and distributing extensions
@@ -75,6 +77,8 @@ Run `check` and `test` against your SQL during development. To try the compiled 
 macroduck test . --extension path/to/my_macros.duckdb_extension
 duckdb -unsigned -c "LOAD 'path/to/my_macros.duckdb_extension'; SELECT my_macros_hello('world');"
 ```
+
+`macroduck test` runs each `.test` block in a fresh `duckdb` CLI invocation against a shared temporary database. Persistent tables and `require` extensions carry across blocks, while session-only state (such as `SET` or `CREATE TEMP TABLE`) does not.
 
 ### Private builds via GitHub Actions
 
