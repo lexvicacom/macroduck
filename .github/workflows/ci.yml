@@ -1,0 +1,79 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  cli-and-sample:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: linux-amd64
+            os: ubuntu-24.04
+            duck_zip: duckdb_cli-linux-amd64.zip
+            exe: ""
+          - name: osx-arm64
+            os: macos-15
+            duck_zip: duckdb_cli-osx-universal.zip
+            exe: ""
+          - name: windows-amd64
+            os: windows-2025
+            duck_zip: duckdb_cli-windows-amd64.zip
+            exe: ".exe"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: lukka/get-cmake@latest
+
+      - name: Check install script syntax
+        if: runner.os == 'Linux'
+        run: sh -n scripts/install.sh
+
+      - name: Install DuckDB CLI
+        env:
+          DUCK_ZIP: ${{ matrix.duck_zip }}
+        run: |
+          set -euo pipefail
+          duck_dir="${RUNNER_TEMP}/duckdb-bin"
+          mkdir -p "$duck_dir"
+          curl -fsSL "https://github.com/duckdb/duckdb/releases/download/v2.0.1/${DUCK_ZIP}" -o "${RUNNER_TEMP}/duckdb.zip"
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q "${RUNNER_TEMP}/duckdb.zip" -d "$duck_dir"
+          else
+            python3 -m zipfile -e "${RUNNER_TEMP}/duckdb.zip" "$duck_dir"
+          fi
+          rm -f "${RUNNER_TEMP}/duckdb.zip"
+          echo "$duck_dir" >> "$GITHUB_PATH"
+
+      - name: Build CLI and run unit tests
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Check and test sample_macros
+        env:
+          EXE: ${{ matrix.exe }}
+        run: |
+          set -euo pipefail
+          if [ -f "build/Release/macroduck${EXE}" ]; then
+            bin="build/Release/macroduck${EXE}"
+          else
+            bin="build/macroduck${EXE}"
+          fi
+          "$bin" check examples/sample_macros
+          "$bin" test examples/sample_macros
+          "$bin" description examples/sample_macros

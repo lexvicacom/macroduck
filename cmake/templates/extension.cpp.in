@@ -1,0 +1,38 @@
+#define DUCKDB_EXTENSION_MAIN
+
+#include "@MACRODUCK_EXT_NAME@_extension.hpp"
+#include "@MACRODUCK_EMBEDDED_HEADER@"
+#include "duckdb/main/extension/extension_loader.hpp"
+#include "macroduck/runtime.hpp"
+
+namespace duckdb {
+
+void @MACRODUCK_CLASS_NAME@::Load(ExtensionLoader &loader) {
+	macroduck::RegisterOptions options;
+	options.description = "@MACRODUCK_DESCRIPTION_ESCAPED@";
+	options.dedicated_schema = @MACRODUCK_DEDICATED_SCHEMA_BOOL@;
+	macroduck::RegisterSqlMacros(loader,
+	                             macroduck_generated::kEmbeddedSqlChunks,
+	                             macroduck_generated::kEmbeddedSqlChunkCount,
+	                             options);
+}
+
+std::string @MACRODUCK_CLASS_NAME@::Name() {
+	return "@MACRODUCK_EXT_NAME@";
+}
+
+std::string @MACRODUCK_CLASS_NAME@::Version() const {
+#ifdef EXT_VERSION_@MACRODUCK_EXT_UPPER@
+	return EXT_VERSION_@MACRODUCK_EXT_UPPER@;
+#else
+	return "@MACRODUCK_EXT_VERSION@";
+#endif
+}
+
+} // namespace duckdb
+
+extern "C" {
+DUCKDB_CPP_EXTENSION_ENTRY(@MACRODUCK_EXT_NAME@, loader) {
+	duckdb::@MACRODUCK_CLASS_NAME@().Load(loader);
+}
+}

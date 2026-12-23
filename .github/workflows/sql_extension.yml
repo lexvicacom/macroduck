@@ -1,0 +1,207 @@
+name: DuckDB SQL Extension
+
+permissions:
+  contents: read
+
+on:
+  workflow_call:
+    inputs:
+      extension_name:
+        description: Name of the DuckDB SQL extension
+        required: true
+        type: string
+      duckdb_version:
+        description: DuckDB version tag (e.g. v2.0.1)
+        required: false
+        type: string
+        default: v2.0.1
+      ci_tools_version:
+        description: duckdb/extension-ci-tools ref
+        required: false
+        type: string
+        default: v2.0-cyanoptera
+      macroduck_repo:
+        description: GitHub repository providing macroduck
+        required: false
+        type: string
+        default: lexvicacom/macroduck
+      macroduck_ref:
+        description: Git ref of macroduck to use for CLI checks
+        required: false
+        type: string
+        default: main
+      run_native_build:
+        description: Run full DuckDB extension-ci-tools native build
+        required: false
+        type: boolean
+        default: true
+      publish_release:
+        description: Publish compiled .duckdb_extension binaries to the caller's GitHub Release (tags only; caller must grant contents write)
+        required: false
+        type: boolean
+        default: false
+      generate_description:
+        description: Generate commented description.yml artifact for duckdb/community-extensions
+        required: false
+        type: boolean
+        default: false
+      exclude_archs:
+        description: Semicolon-separated list of architectures to exclude
+        required: false
+        type: string
+        default: 'windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads'
+      runners:
+        description: JSON map of platform -> runner overrides
+        required: false
+        type: string
+        default: '{"linux_amd64":"ubuntu-24.04","linux_arm64":"ubuntu-24.04-arm","osx_arm64":"macos-15","windows_amd64":"windows-2025"}'
+
+jobs:
+  sql-test:
+    name: SQL check & test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout extension repository
+        uses: actions/checkout@v4
+        with:
+          path: ext
+
+      - name: Resolve macroduck CLI
+        id: cli
+        env:
+          MACRODUCK_REPO: ${{ inputs.macroduck_repo }}
+          MACRODUCK_REF: ${{ inputs.macroduck_ref }}
+        run: |
+          set -euo pipefail
+          bin_path="${RUNNER_TEMP}/macroduck"
+          if [[ "$MACRODUCK_REF" == v* ]]; then
+            url="https://github.com/${MACRODUCK_REPO}/releases/download/${MACRODUCK_REF}/macroduck-linux-amd64"
+            echo "Trying prebuilt binary: $url"
+            if curl -fsSL "$url" -o "$bin_path"; then
+              chmod +x "$bin_path"
+              echo "bin=${bin_path}" >> "$GITHUB_OUTPUT"
+              echo "downloaded=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "Prebuilt binary unavailable; falling back to source build."
+          fi
+          echo "downloaded=false" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout macroduck (source fallback)
+        if: steps.cli.outputs.downloaded != 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ inputs.macroduck_repo }}
+          ref: ${{ inputs.macroduck_ref }}
+          path: macroduck
+
+      - if: steps.cli.outputs.downloaded != 'true'
+        uses: lukka/get-cmake@latest
+
+      - name: Build macroduck CLI (source fallback)
+        if: steps.cli.outputs.downloaded != 'true'
+        run: |
+          cmake -S macroduck -B macroduck/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build macroduck/build
+
+      - name: Install DuckDB CLI
+        env:
+          DUCKDB_VERSION: ${{ inputs.duckdb_version }}
+        run: |
+          curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/duckdb_cli-linux-amd64.zip" -o /tmp/duckdb.zip
+          unzip -q /tmp/duckdb.zip -d /tmp/duckdb-bin
+          echo "/tmp/duckdb-bin" >> "$GITHUB_PATH"
+
+      - name: Validate and test SQL macros
+        env:
+          MACRODUCK_BIN: ${{ steps.cli.outputs.downloaded == 'true' && steps.cli.outputs.bin || 'macroduck/build/macroduck' }}
+        run: |
+          "$MACRODUCK_BIN" check ext
+          "$MACRODUCK_BIN" test ext
+
+      - name: Generate description.yml for community-extensions
+        if: inputs.generate_description
+        env:
+          MACRODUCK_BIN: ${{ steps.cli.outputs.downloaded == 'true' && steps.cli.outputs.bin || 'macroduck/build/macroduck' }}
+          REPO_SHA: ${{ github.sha }}
+        run: |
+          "$MACRODUCK_BIN" description ext --ref "$REPO_SHA" --with-comments --out description.yml
+
+      - name: Upload description.yml artifact
+        if: inputs.generate_description
+        uses: actions/upload-artifact@v4
+        with:
+          name: description-yml
+          path: description.yml
+          if-no-files-found: error
+
+  distribution:
+    name: DuckDB extension distribution
+    if: ${{ inputs.run_native_build }}
+    needs: sql-test
+    uses: duckdb/extension-ci-tools/.github/workflows/_extension_distribution.yml@v2.0-cyanoptera
+    with:
+      duckdb_version: ${{ inputs.duckdb_version }}
+      ci_tools_version: ${{ inputs.ci_tools_version }}
+      extension_name: ${{ inputs.extension_name }}
+      reduced_ci_mode: auto
+      exclude_archs: ${{ inputs.exclude_archs }}
+      runners: ${{ inputs.runners }}
+
+  release:
+    name: Publish GitHub Release
+    if: ${{ inputs.run_native_build && inputs.publish_release && github.ref_type == 'tag' }}
+    needs: [sql-test, distribution]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download extension artifacts
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ${{ inputs.extension_name }}-*-extension-*
+          path: artifacts
+
+      - name: Download description.yml artifact
+        if: inputs.generate_description
+        uses: actions/download-artifact@v4
+        with:
+          name: description-yml
+          path: release
+
+      - name: Stage release assets
+        env:
+          EXT_NAME: ${{ inputs.extension_name }}
+          DUCKDB_VERSION: ${{ inputs.duckdb_version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          count=0
+          for dir in artifacts/*-extension-*; do
+            [ -d "$dir" ] || continue
+            dir_name="$(basename "$dir")"
+            platform="${dir_name##*-extension-}"
+            ext_file="$(find "$dir" -type f -name "${EXT_NAME}.duckdb_extension" | head -n 1)"
+            if [ -n "$ext_file" ]; then
+              cp "$ext_file" "release/${EXT_NAME}-${DUCKDB_VERSION}-${platform}.duckdb_extension"
+              count=$((count + 1))
+            fi
+          done
+          if [ "$count" -eq 0 ]; then
+            echo "error: no .duckdb_extension artifacts found" >&2
+            exit 1
+          fi
+          ls -lh release
+
+      - name: Upload assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view -- "$TAG" >/dev/null 2>&1; then
+            gh release upload --clobber -- "$TAG" release/*
+          else
+            gh release create --verify-tag --generate-notes -- "$TAG" release/*
+          fi

@@ -1,0 +1,158 @@
+#include "commands.hpp"
+
+#include <iostream>
+#include <string>
+#include <vector>
+
+namespace {
+
+void print_usage() {
+	std::cout << "macroduck - DuckDB SQL macro extension packager\n\n"
+	          << "Usage:\n"
+	          << "  macroduck init <name> [--dir <path>] [--description <text>] [--repo <owner/repo>]\n"
+	          << "                        [--license <id>] [--maintainer <handle>] [--dedicated-schema]\n"
+	          << "                        [--macroduck-repo <owner/repo>] [--macroduck-ref <ref>]\n"
+	          << "                        [--macroduck-sha256 <sha256>] [--with-description]\n"
+	          << "  macroduck check [dir] [--duckdb <path>] [--no-duckdb]\n"
+	          << "  macroduck test [dir] [--duckdb <path>] [--extension <path>]\n"
+	          << "  macroduck description [dir] [--out <path>] [--ref <ref>] [--version <ver>]\n"
+	          << "                              [--with-comments]\n";
+}
+
+bool take_flag_value(const std::vector<std::string> &args, std::size_t &i, std::string &out) {
+	if (i + 1 >= args.size()) {
+		std::cerr << "error: flag '" << args[i] << "' requires a value\n";
+		return false;
+	}
+	out = args[++i];
+	return true;
+}
+
+} // namespace
+
+int main(int argc, char **argv) {
+	if (argc < 2) {
+		print_usage();
+		return 1;
+	}
+
+	const std::string cmd = argv[1];
+	std::vector<std::string> args;
+	for (int i = 2; i < argc; ++i) {
+		args.emplace_back(argv[i]);
+	}
+
+	if (cmd == "-h" || cmd == "--help" || cmd == "help") {
+		print_usage();
+		return 0;
+	}
+
+	if (cmd == "init") {
+		macroduck::cli::InitOptions opts;
+		for (std::size_t i = 0; i < args.size(); ++i) {
+			const std::string &a = args[i];
+			std::string val;
+			if (a == "--dir") {
+				if (!take_flag_value(args, i, val)) return 1;
+				opts.dir = val;
+			} else if (a == "--description") {
+				if (!take_flag_value(args, i, opts.description)) return 1;
+			} else if (a == "--repo") {
+				if (!take_flag_value(args, i, opts.repo_github)) return 1;
+			} else if (a == "--license") {
+				if (!take_flag_value(args, i, opts.license)) return 1;
+			} else if (a == "--maintainer") {
+				if (!take_flag_value(args, i, opts.maintainer)) return 1;
+			} else if (a == "--dedicated-schema") {
+				opts.dedicated_schema = true;
+			} else if (a == "--macroduck-repo") {
+				if (!take_flag_value(args, i, opts.macroduck_repo)) return 1;
+			} else if (a == "--macroduck-ref") {
+				if (!take_flag_value(args, i, opts.macroduck_ref)) return 1;
+			} else if (a == "--macroduck-sha256") {
+				if (!take_flag_value(args, i, opts.macroduck_sha256)) return 1;
+			} else if (a == "--with-description") {
+				opts.with_description = true;
+			} else if (!a.empty() && a[0] == '-') {
+				std::cerr << "error: unknown flag '" << a << "'\n";
+				return 1;
+			} else if (opts.name.empty()) {
+				opts.name = a;
+			} else {
+				std::cerr << "error: unexpected positional argument '" << a << "'\n";
+				return 1;
+			}
+		}
+		if (opts.name.empty()) {
+			std::cerr << "error: 'init' requires an extension name\n";
+			return 1;
+		}
+		return macroduck::cli::cmd_init(opts);
+	}
+
+	if (cmd == "check") {
+		macroduck::cli::CheckOptions opts;
+		for (std::size_t i = 0; i < args.size(); ++i) {
+			const std::string &a = args[i];
+			if (a == "--duckdb") {
+				if (!take_flag_value(args, i, opts.duckdb_bin)) return 1;
+			} else if (a == "--no-duckdb") {
+				opts.run_duckdb = false;
+			} else if (!a.empty() && a[0] == '-') {
+				std::cerr << "error: unknown flag '" << a << "'\n";
+				return 1;
+			} else {
+				opts.dir = a;
+			}
+		}
+		return macroduck::cli::cmd_check(opts);
+	}
+
+	if (cmd == "test") {
+		macroduck::cli::TestOptions opts;
+		for (std::size_t i = 0; i < args.size(); ++i) {
+			const std::string &a = args[i];
+			std::string val;
+			if (a == "--duckdb") {
+				if (!take_flag_value(args, i, opts.duckdb_bin)) return 1;
+			} else if (a == "--extension") {
+				if (!take_flag_value(args, i, val)) return 1;
+				opts.extension_path = val;
+			} else if (!a.empty() && a[0] == '-') {
+				std::cerr << "error: unknown flag '" << a << "'\n";
+				return 1;
+			} else {
+				opts.dir = a;
+			}
+		}
+		return macroduck::cli::cmd_test(opts);
+	}
+
+	if (cmd == "description") {
+		macroduck::cli::DescriptionOptions opts;
+		for (std::size_t i = 0; i < args.size(); ++i) {
+			const std::string &a = args[i];
+			std::string val;
+			if (a == "--out") {
+				if (!take_flag_value(args, i, val)) return 1;
+				opts.out_path = val;
+			} else if (a == "--ref") {
+				if (!take_flag_value(args, i, opts.ref_override)) return 1;
+			} else if (a == "--version") {
+				if (!take_flag_value(args, i, opts.version_override)) return 1;
+			} else if (a == "--with-comments") {
+				opts.with_comments = true;
+			} else if (!a.empty() && a[0] == '-') {
+				std::cerr << "error: unknown flag '" << a << "'\n";
+				return 1;
+			} else {
+				opts.dir = a;
+			}
+		}
+		return macroduck::cli::cmd_description(opts);
+	}
+
+	std::cerr << "error: unknown command '" << cmd << "'\n";
+	print_usage();
+	return 1;
+}

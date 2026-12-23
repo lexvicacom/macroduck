@@ -1,0 +1,200 @@
+name: macroduck
+description: Validate, test, and generate community-extensions metadata for DuckDB SQL macro extensions
+branding:
+  icon: package
+  color: yellow
+
+inputs:
+  command:
+    description: "Command to run: check, test, check-and-test, or description"
+    required: false
+    default: check-and-test
+  path:
+    description: Path to the extension directory
+    required: false
+    default: "."
+  duckdb-version:
+    description: DuckDB CLI version tag (e.g. v2.0.1)
+    required: false
+    default: v2.0.1
+  extension-path:
+    description: Path to a compiled .duckdb_extension binary (optional, for test)
+    required: false
+    default: ""
+  description-out:
+    description: Output path for description.yml (optional, for description)
+    required: false
+    default: ""
+  description-ref:
+    description: Override repo.ref in description.yml (optional, e.g. commit SHA)
+    required: false
+    default: ""
+  description-version:
+    description: Override extension.version in description.yml (optional)
+    required: false
+    default: ""
+  description-comments:
+    description: Include '# EDIT:' submission instructions in description.yml
+    required: false
+    default: "false"
+  macroduck-version:
+    description: Release tag of lexvicacom/macroduck to download (defaults to action ref)
+    required: false
+    default: ""
+
+outputs:
+  description-path:
+    description: Path to the generated description.yml when description-out is set
+    value: ${{ steps.run.outputs.description-path }}
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve macroduck CLI
+      id: cli
+      shell: bash
+      env:
+        MACRODUCK_VERSION: ${{ inputs.macroduck-version || github.action_ref }}
+        ACTION_PATH: ${{ github.action_path }}
+      run: |
+        set -euo pipefail
+
+        os_name="${RUNNER_OS:-$(uname -s)}"
+        arch_name="${RUNNER_ARCH:-$(uname -m)}"
+        case "$os_name" in
+          Linux)   plat_os="linux" ;;
+          macOS|Darwin) plat_os="osx" ;;
+          Windows|MINGW*|MSYS*) plat_os="windows" ;;
+          *) echo "error: unsupported OS '$os_name'" >&2; exit 1 ;;
+        esac
+        case "$arch_name" in
+          X64|x86_64|amd64) plat_arch="amd64" ;;
+          ARM64|aarch64|arm64) plat_arch="arm64" ;;
+          *) echo "error: unsupported arch '$arch_name'" >&2; exit 1 ;;
+        esac
+
+        ext=""
+        if [ "$plat_os" = "windows" ]; then
+          ext=".exe"
+        fi
+        asset="macroduck-${plat_os}-${plat_arch}${ext}"
+        bin_dir="${RUNNER_TEMP}/macroduck-bin"
+        bin_path="${bin_dir}/macroduck${ext}"
+        mkdir -p "$bin_dir"
+
+        downloaded="false"
+        if [[ "$MACRODUCK_VERSION" == v* ]]; then
+          url="https://github.com/lexvicacom/macroduck/releases/download/${MACRODUCK_VERSION}/${asset}"
+          echo "Trying prebuilt binary: $url"
+          if curl -fsSL "$url" -o "$bin_path"; then
+            chmod +x "$bin_path" || true
+            downloaded="true"
+          else
+            echo "Prebuilt binary unavailable for ${MACRODUCK_VERSION}/${asset}; falling back to source build."
+          fi
+        fi
+
+        if [ "$downloaded" != "true" ]; then
+          build_dir="${RUNNER_TEMP}/macroduck-build"
+          cmake -S "$ACTION_PATH" -B "$build_dir" -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
+          cmake --build "$build_dir" --config Release
+          if [ -f "${build_dir}/Release/macroduck${ext}" ]; then
+            cp "${build_dir}/Release/macroduck${ext}" "$bin_path"
+          else
+            cp "${build_dir}/macroduck${ext}" "$bin_path"
+          fi
+          chmod +x "$bin_path" || true
+        fi
+
+        echo "bin=${bin_path}" >> "$GITHUB_OUTPUT"
+        echo "plat_os=${plat_os}" >> "$GITHUB_OUTPUT"
+        echo "plat_arch=${plat_arch}" >> "$GITHUB_OUTPUT"
+
+    - name: Install DuckDB CLI
+      if: inputs.command == 'check' || inputs.command == 'test' || inputs.command == 'check-and-test'
+      shell: bash
+      env:
+        DUCKDB_VERSION: ${{ inputs.duckdb-version }}
+        PLAT_OS: ${{ steps.cli.outputs.plat_os }}
+        PLAT_ARCH: ${{ steps.cli.outputs.plat_arch }}
+      run: |
+        set -euo pipefail
+
+        case "${PLAT_OS}-${PLAT_ARCH}" in
+          linux-amd64)   duck_zip="duckdb_cli-linux-amd64.zip" ;;
+          linux-arm64)   duck_zip="duckdb_cli-linux-arm64.zip" ;;
+          osx-arm64|osx-amd64) duck_zip="duckdb_cli-osx-universal.zip" ;;
+          windows-amd64) duck_zip="duckdb_cli-windows-amd64.zip" ;;
+          *) echo "error: no DuckDB CLI archive configured for ${PLAT_OS}-${PLAT_ARCH}" >&2; exit 1 ;;
+        esac
+
+        duck_dir="${RUNNER_TEMP}/duckdb-bin"
+        rm -rf "$duck_dir"
+        mkdir -p "$duck_dir"
+        curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/${duck_zip}" -o "${RUNNER_TEMP}/duckdb.zip"
+        if command -v unzip >/dev/null 2>&1; then
+          unzip -q "${RUNNER_TEMP}/duckdb.zip" -d "$duck_dir"
+        else
+          python3 -m zipfile -e "${RUNNER_TEMP}/duckdb.zip" "$duck_dir"
+        fi
+        rm -f "${RUNNER_TEMP}/duckdb.zip"
+        echo "$duck_dir" >> "$GITHUB_PATH"
+
+    - name: Run macroduck
+      id: run
+      shell: bash
+      env:
+        MACRODUCK_BIN: ${{ steps.cli.outputs.bin }}
+        CMD: ${{ inputs.command }}
+        EXT_DIR: ${{ inputs.path }}
+        EXTENSION_PATH: ${{ inputs.extension-path }}
+        DESC_OUT: ${{ inputs.description-out }}
+        DESC_REF: ${{ inputs.description-ref }}
+        DESC_VERSION: ${{ inputs.description-version }}
+        DESC_COMMENTS: ${{ inputs.description-comments }}
+      run: |
+        set -euo pipefail
+
+        case "$CMD" in
+          check)
+            "$MACRODUCK_BIN" check "$EXT_DIR"
+            ;;
+          test)
+            args=(test "$EXT_DIR")
+            if [ -n "$EXTENSION_PATH" ]; then
+              args+=(--extension "$EXTENSION_PATH")
+            fi
+            "$MACRODUCK_BIN" "${args[@]}"
+            ;;
+          check-and-test)
+            "$MACRODUCK_BIN" check "$EXT_DIR"
+            args=(test "$EXT_DIR")
+            if [ -n "$EXTENSION_PATH" ]; then
+              args+=(--extension "$EXTENSION_PATH")
+            fi
+            "$MACRODUCK_BIN" "${args[@]}"
+            ;;
+          description)
+            args=(description "$EXT_DIR")
+            if [ -n "$DESC_OUT" ]; then
+              args+=(--out "$DESC_OUT")
+            fi
+            if [ -n "$DESC_REF" ]; then
+              args+=(--ref "$DESC_REF")
+            fi
+            if [ -n "$DESC_VERSION" ]; then
+              args+=(--version "$DESC_VERSION")
+            fi
+            if [ "$DESC_COMMENTS" = "true" ]; then
+              args+=(--with-comments)
+            fi
+            "$MACRODUCK_BIN" "${args[@]}"
+            if [ -n "$DESC_OUT" ]; then
+              echo "description-path=${DESC_OUT}" >> "$GITHUB_OUTPUT"
+            fi
+            ;;
+          *)
+            echo "error: unknown command '$CMD' (expected check, test, check-and-test, or description)" >&2
+            exit 1
+            ;;
+        esac

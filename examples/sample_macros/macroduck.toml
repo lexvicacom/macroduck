@@ -1,0 +1,22 @@
+[extension]
+name = "sample_macros"
+version = "0.1.0"
+description = "Sample SQL macro extension built with macroduck"
+license = "MIT"
+maintainers = ["your-github-handle"]
+sql_files = ["sql/scalar_macros.sql", "sql/table_macros.sql"]
+dedicated_schema = false
+
+[repo]
+github = "lexvicacom/macroduck"
+ref = "main"
+
+[docs]
+hello_world = """
+SELECT clamp(15, 0, 10);
+"""
+extended_description = """
+Example SQL-only DuckDB extension packaged into a native C++ extension by macroduck.
+Demonstrates scalar macros, default and typed parameters, overloaded macros,
+macro composition, and dynamic table macros.
+"""

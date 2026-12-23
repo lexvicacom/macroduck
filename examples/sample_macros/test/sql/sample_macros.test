@@ -1,0 +1,49 @@
+# name: test/sql/sample_macros.test
+# description: test sample_macros extension
+# group: [sample_macros]
+
+require sample_macros
+
+query III
+SELECT clamp(-5, 0, 10), clamp(5, 0, 10), clamp(15, 0, 10);
+----
+0	5	10
+
+query RRR
+SELECT pct_change(125, 100), pct_change(100, 75, digits := 1), pct_change(10, 0);
+----
+25.0	33.3	NULL
+
+query TT
+SELECT safe_slug('Hello, World! 2026'), safe_slug('  DuckDB__SQL  ');
+----
+hello-world-2026	duckdb-sql
+
+query III
+SELECT md_add(5), md_add(5, 10), md_add(5, 10, 15);
+----
+6	15	30
+
+query RR
+SELECT clamp_pct(200, 100, -50, 50), clamp_pct(10, 100, -50, 50);
+----
+50.0	-50.0
+
+statement ok
+CREATE TABLE scores AS SELECT * FROM (VALUES ('alice', 95), ('bob', 70), ('carol', 88), ('dave', 60)) AS t(name, score);
+
+query TI
+SELECT name, score FROM top_n('scores', 'score', n := 2);
+----
+alice	95
+carol	88
+
+query III
+SELECT n, min_val, max_val FROM summary_stats('scores', 'score');
+----
+4	60	95
+
+statement error
+SELECT clamp(1);
+----
+does not support the supplied arguments

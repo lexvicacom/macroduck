@@ -1,0 +1,108 @@
+name: release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            asset: macroduck-linux-amd64
+            exe: ""
+          - os: ubuntu-24.04-arm
+            asset: macroduck-linux-arm64
+            exe: ""
+          - os: macos-15
+            asset: macroduck-osx-arm64
+            exe: ""
+          - os: windows-2025
+            asset: macroduck-windows-amd64.exe
+            exe: ".exe"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: lukka/get-cmake@latest
+
+      - name: Build CLI
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake --build build --config Release
+
+      - name: Run unit tests
+        run: |
+          ctest --test-dir build -C Release --output-on-failure
+
+      - name: Stage binary
+        env:
+          ASSET: ${{ matrix.asset }}
+          EXE: ${{ matrix.exe }}
+        run: |
+          mkdir -p dist
+          if [ -f "build/Release/macroduck${EXE}" ]; then
+            cp "build/Release/macroduck${EXE}" "dist/${ASSET}"
+          else
+            cp "build/macroduck${EXE}" "dist/${ASSET}"
+          fi
+          chmod +x "dist/${ASSET}" || true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Stage assets and checksums
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          mkdir -p release
+          find artifacts -type f -name 'macroduck-*' -exec cp {} release/ \;
+          git archive --format=tar.gz --prefix=macroduck/ "${TAG}" -o "release/macroduck-${TAG}-src.tar.gz"
+          (cd release && sha256sum macroduck-* > SHA256SUMS.txt)
+          ls -lh release
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if gh release view -- "$TAG" >/dev/null 2>&1; then
+            gh release upload --clobber -- "$TAG" release/*
+          else
+            gh release create --verify-tag --generate-notes -- "$TAG" release/*
+          fi
