@@ -6,18 +6,19 @@
 
 ## Why
 
-Sharing DuckDB SQL macros has meant picking between two awkward trade-offs:
+`macroduck` is a small CLI and GitHub Action for developing and distributing DuckDB SQL macros as native extensions. Other CI systems can run the CLI directly and adapt the build steps from the [reusable GitHub Actions workflow](.github/workflows/sql_extension.yml).
 
-1. **Loading raw SQL from remote URLs, Gists, or copied scripts at runtime**: fast to publish, at the cost of live network fetches in every session, unverified remote SQL execution, broken links, and user-level `CREATE MACRO` statements that mutate database files and fail on read-only connections.
-2. **Wrapping macros in a full C++ extension template**: gives you a real extension binary, at the cost of splitting parameter lists and SQL bodies across C++ structs, carrying gigabytes of DuckDB submodules, compiling C++ locally just to test a SQL edit, and maintaining C++ glue across every repo when DuckDB internals evolve.
+Sharing DuckDB SQL macros has usually meant choosing one of two approaches.
 
-`macroduck` aims to fill that small gap: **authoring at SQL speed, shipping with native extension guarantees**. It is fully expected that as DuckDB evolves, this approach will be superseded.
+1. **Share SQL scripts.** Scripts are easy to publish. Fetching them at runtime depends on live URLs and executes whatever SQL they serve. Running persistent `CREATE MACRO` statements also changes the database and requires a writable connection.
+2. **Maintain a C++ extension.** This gives users a native extension binary, but extension authors have to maintain C++ wrappers and a DuckDB build setup alongside their SQL.
 
-- **Author in pure SQL**: Write normal `.sql` macros and `.test` files, and validate them locally in milliseconds against the stock `duckdb` CLI with **zero C++ code or submodules** in your repository. `macroduck` generates the C++ wrapper, handles the DuckDB 2.0+ build plumbing, and gives you a GitHub Actions workflow for cross-platform releases. You don't even need a C++ compiler.
+`macroduck` fills that gap while DuckDB evolves.
+
+- **Author in pure SQL.** Keep macros in `.sql` files and tests in `.test` files. With the prebuilt `macroduck` and `duckdb` CLIs, you can validate and test locally without a C++ compiler. `macroduck` generates the C++ wrapper for DuckDB 2.0+ and the GitHub Actions workflow can compile extensions for multiple platforms.
 - **Native distribution model**: Ship a whole library of macros as a single `.duckdb_extension` via DuckDB Community Extensions or your own private repository. Users run `INSTALL` and `LOAD`, and DuckDB fetches the matching binary for their version and platform.
 - **Verified signatures and offline execution**: DuckDB verifies cryptographic signatures on load for both Community Extensions and self-signed private repositories, and installed extensions run completely offline with zero runtime HTTP calls. [DuckDB extension distribution](https://duckdb.org/docs/current/extensions/extension_distribution)
 - **Clean catalogue guarantees**: Macros register at load time as temporary internal system entries (optionally scoped to a dedicated schema), so they work on read-only databases and leave `.duckdb` files untouched.
-- **Again, you don't need to touch C++**: Macros are often the right way to solve a problem, distribution gap aside.
 
 ## Install
 
