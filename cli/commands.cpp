@@ -434,10 +434,15 @@ int cmd_init(const InitOptions &options) {
 		readme << "# " << options.name << "\n\n";
 		readme << options.description << "\n\n";
 		readme << "## Development\n\n";
+		readme << "See the [MacroDuck repository](https://github.com/lexvicacom/macroduck) "
+		          "for installation and usage instructions.\n\n";
 		readme << "```bash\n";
 		readme << "macroduck check .\n";
 		readme << "macroduck test .\n";
-		readme << "macroduck description .\n";
+		readme << "```\n\n";
+		readme << "To generate `description.yml`, run this from the root of your extension fork.\n\n";
+		readme << "```bash\n";
+		readme << "macroduck description . > description.yml\n";
 		readme << "```\n";
 		if (!write_text(target_dir / "README.md", readme.str(), err)) {
 			std::cerr << "error: " << err << "\n";
