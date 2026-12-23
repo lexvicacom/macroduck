@@ -1,4 +1,4 @@
-name: macroduck
+name: Macroduck for DuckDB
 description: Validate, test, and generate community-extensions metadata for DuckDB SQL macro extensions
 branding:
   icon: package
