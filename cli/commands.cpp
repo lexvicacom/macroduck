@@ -591,6 +591,7 @@ int cmd_init(const InitOptions &options) {
 	    {target_dir / "CMakeLists.txt", render_init_cmake(options, sql_files)},
 	    {target_dir / "Makefile", render_init_makefile(options)},
 	    {target_dir / "extension_config.cmake", render_init_extension_config(options)},
+	    {target_dir / "vcpkg.json", "{\n  \"dependencies\": []\n}\n"},
 	    {target_dir / "sql/macros.sql", render_init_sql(options)},
 	    {target_dir / "test/sql" / (options.name + ".test"), render_init_test(options)},
 	    {target_dir / ".github/workflows/ci.yml", render_init_workflow(options)},
