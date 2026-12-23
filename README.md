@@ -94,7 +94,7 @@ duckdb -unsigned -c "LOAD 'path/to/my_macros.duckdb_extension'; SELECT my_macros
 
 ### Private builds via GitHub Actions
 
-The workflow scaffolded by `macroduck init` can build binaries for Linux, macOS and Windows. For an existing repo, add the reusable workflow to `.github/workflows/ci.yml`:
+The workflow scaffolded by `macroduck init` can build binaries for Linux, macOS, Windows (MSVC and MinGW), and WebAssembly. For an existing repo, add the reusable workflow to `.github/workflows/ci.yml`:
 
 ```yaml
 name: ci
@@ -117,7 +117,7 @@ jobs:
       publish_release: ${{ github.ref_type == 'tag' }}
 ```
 
-Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag compiles `.duckdb_extension` binaries via `duckdb/extension-ci-tools` and attaches them to the GitHub Release.
+Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag builds DuckDB's default distribution matrix, including `windows_amd64_mingw`, `wasm_mvp`, `wasm_eh`, and `wasm_threads`. With `publish_release: true`, the workflow attaches native `.duckdb_extension` and WebAssembly `.duckdb_extension.wasm` binaries to the GitHub Release. Use the semicolon-separated `exclude_archs` and `opt_in_archs` inputs to customize the matrix.
 
 To add checks to an existing workflow, use the composite action:
 

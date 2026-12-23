@@ -31,12 +31,12 @@ on:
         type: string
         default: main
       run_native_build:
-        description: Run full DuckDB extension-ci-tools native build
+        description: Build DuckDB extension binaries via extension-ci-tools
         required: false
         type: boolean
         default: true
       publish_release:
-        description: Publish compiled .duckdb_extension binaries to the caller's GitHub Release (tags only; caller must grant contents write)
+        description: Publish compiled extension binaries to the caller's GitHub Release (tags only; caller must grant contents write)
         required: false
         type: boolean
         default: false
@@ -49,7 +49,12 @@ on:
         description: Semicolon-separated list of architectures to exclude
         required: false
         type: string
-        default: 'windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads'
+        default: ''
+      opt_in_archs:
+        description: Semicolon-separated list of additional extension-ci-tools architectures to enable
+        required: false
+        type: string
+        default: ''
       runners:
         description: JSON map of platform -> runner overrides
         required: false
@@ -155,6 +160,7 @@ jobs:
       extension_name: ${{ inputs.extension_name }}
       reduced_ci_mode: auto
       exclude_archs: ${{ inputs.exclude_archs }}
+      opt_in_archs: ${{ inputs.opt_in_archs }}
       runners: ${{ inputs.runners }}
 
   release:
@@ -190,14 +196,20 @@ jobs:
             [ -d "$dir" ] || continue
             dir_name="$(basename "$dir")"
             platform="${dir_name##*-extension-}"
-            ext_file="$(find "$dir" -type f -name "${EXT_NAME}.duckdb_extension" | head -n 1)"
-            if [ -n "$ext_file" ]; then
-              cp "$ext_file" "release/${EXT_NAME}-${DUCKDB_VERSION}-${platform}.duckdb_extension"
-              count=$((count + 1))
+            suffix=.duckdb_extension
+            if [[ "$platform" == wasm_* ]]; then
+              suffix=.duckdb_extension.wasm
             fi
+            ext_file="$(find "$dir" -type f -name "${EXT_NAME}${suffix}" -print -quit)"
+            if [ -z "$ext_file" ]; then
+              echo "error: missing ${EXT_NAME}${suffix} in ${dir}" >&2
+              exit 1
+            fi
+            cp "$ext_file" "release/${EXT_NAME}-${DUCKDB_VERSION}-${platform}${suffix}"
+            count=$((count + 1))
           done
           if [ "$count" -eq 0 ]; then
-            echo "error: no .duckdb_extension artifacts found" >&2
+            echo "error: no extension artifacts found" >&2
             exit 1
           fi
           ls -lh release

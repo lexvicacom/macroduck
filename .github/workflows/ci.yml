@@ -84,3 +84,33 @@ jobs:
           "$bin" check examples/sample_macros
           "$bin" test examples/sample_macros
           "$bin" description examples/sample_macros
+
+      - name: Checkout DuckDB source for downstream build
+        if: matrix.name == 'linux-amd64'
+        uses: actions/checkout@v4
+        with:
+          repository: duckdb/duckdb
+          ref: v2.0.1
+          path: duckdb
+          persist-credentials: false
+
+      - name: Build and test a scaffolded downstream extension
+        if: matrix.name == 'linux-amd64'
+        run: |
+          set -euo pipefail
+          bin="$PWD/build/macroduck"
+          downstream="$(mktemp -d "${RUNNER_TEMP}/macroduck-downstream.XXXXXX")"
+          "$bin" init downstream_macros --dir "$downstream"
+          "$bin" check "$downstream"
+          "$bin" test "$downstream"
+
+          cmake -S duckdb -B "$downstream/build" -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHELL=OFF \
+            -DBUILD_UNITTESTS=OFF \
+            -DOVERRIDE_GIT_DESCRIBE=v2.0.1 \
+            -DDUCKDB_EXTENSION_CONFIGS="$downstream/extension_config.cmake" \
+            -DMACRODUCK_SOURCE_DIR="$PWD"
+          cmake --build "$downstream/build" --target downstream_macros_loadable_extension --parallel 4
+          "$bin" test "$downstream" --extension \
+            "$downstream/build/extension/downstream_macros/downstream_macros.duckdb_extension"
