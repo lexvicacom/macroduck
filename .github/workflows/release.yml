@@ -35,6 +35,8 @@ jobs:
     defaults:
       run:
         shell: bash
+    env:
+      RELEASE_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -44,7 +46,7 @@ jobs:
 
       - name: Build CLI
         run: |
-          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON -DMACRODUCK_VERSION="$RELEASE_VERSION"
           cmake --build build --config Release
 
       - name: Run unit tests
@@ -63,7 +65,12 @@ jobs:
             cp "build/macroduck${EXE}" "dist/${ASSET}"
           fi
           chmod +x "dist/${ASSET}" || true
-          "dist/${ASSET}" --version
+          version_output="$("dist/${ASSET}" --version | tr -d '\r')"
+          echo "$version_output"
+          if [ -n "$RELEASE_VERSION" ] && [ "$version_output" != "macroduck ${RELEASE_VERSION#v}" ]; then
+            echo "Expected binary version ${RELEASE_VERSION#v}" >&2
+            exit 1
+          fi
 
       - uses: actions/upload-artifact@v4
         with:

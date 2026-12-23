@@ -33,10 +33,18 @@ fi
 
 asset="macroduck-${plat_os}-${plat_arch}"
 if [ "$VERSION" = "latest" ]; then
-  base_url="https://github.com/${REPO}/releases/latest/download"
-else
-  base_url="https://github.com/${REPO}/releases/download/${VERSION}"
+  tag_url="https://github.com/${REPO}/releases/tag/"
+  release_url="$(curl -fsSL -H 'Cache-Control: no-cache' -o /dev/null -w '%{url_effective}' \
+    "https://github.com/${REPO}/releases/latest")"
+  case "$release_url" in
+    "$tag_url"?*) VERSION="${release_url#"$tag_url"}" ;;
+    *)
+      echo "error: could not resolve the latest release tag for ${REPO}" >&2
+      exit 1
+      ;;
+  esac
 fi
+base_url="https://github.com/${REPO}/releases/download/${VERSION}"
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
