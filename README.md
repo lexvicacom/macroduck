@@ -1,6 +1,6 @@
 # macroduck
 
-> Dive into a vault of SQL macros without hitting your head on C++ gold.
+> Your DuckDB macros are a vault of solid gold. macroduck lets you safely distribute them for fun and profit. Scrooge McDuck understands the profit part.
 
 ![Scrooge McDuck](https://media.giphy.com/media/13yNFN1TlNCjC0/200w.gif)
 
