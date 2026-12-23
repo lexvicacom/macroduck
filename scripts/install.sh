@@ -49,6 +49,14 @@ base_url="https://github.com/${REPO}/releases/download/${VERSION}"
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
+cat <<'BANNER'
+       __
+   ___( o)>   MacroDuck
+   \ <_. )    Quackaging your macros.
+    `---'
+
+BANNER
+
 echo "Downloading ${asset} (${VERSION}) from ${REPO}..."
 curl -fsSL "${base_url}/${asset}" -o "${tmp_dir}/${asset}"
 
