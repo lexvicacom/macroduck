@@ -1,6 +1,6 @@
 # macroduck
 
-> macroduck lets you safely distribute your gold-quality macros for fun and profit. Scrooge McDuck likes the profit part of that.
+> Quackaging your macros
 
 ![Scrooge McDuck](https://media.giphy.com/media/13yNFN1TlNCjC0/200w.gif)
 
