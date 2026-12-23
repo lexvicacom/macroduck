@@ -125,7 +125,7 @@ To publish via `INSTALL ... FROM community`:
 
 1. Generate `description.yml` using whichever route suits you:
    - At init time: `macroduck init my_macros --with-description`
-   - At release time: `macroduck description . --ref <40-char-commit-sha> --with-comments --out description.yml`
+   - At release time, run `macroduck description . --with-comments --out description.yml` from the checkout. When `repo.ref` is `main`, this uses the current Git HEAD commit if available. Pass `--ref <40-char-commit-sha>` to override it.
    - In CI: set `generate_description: true` in `sql_extension.yml` to upload a `description-yml` workflow artifact
 2. Check the `# EDIT:` comments and fill in `maintainers`, `repo.github`, `repo.ref` (pinned to a commit SHA), and the `docs` examples.
 3. Open a pull request against [duckdb/community-extensions](https://github.com/duckdb/community-extensions) adding `extensions/<name>/description.yml`.

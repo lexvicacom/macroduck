@@ -590,11 +590,8 @@ int cmd_test(const TestOptions &options) {
 	return total_failed == 0 ? 0 : 1;
 }
 
-std::string render_description_yml(const DescriptionOptions &options, std::string &error) {
-	Manifest manifest;
-	if (!load_project_manifest(options.dir, manifest, error)) {
-		return {};
-	}
+static std::string render_description_yml(const DescriptionOptions &options, const Manifest &manifest,
+                                          const std::string &repo_ref, std::string &error) {
 	if (!is_valid_extension_name(manifest.name)) {
 		error = "invalid extension name '" + manifest.name + "'";
 		return {};
@@ -605,7 +602,6 @@ std::string render_description_yml(const DescriptionOptions &options, std::strin
 	}
 
 	const std::string version = options.version_override.empty() ? manifest.version : options.version_override;
-	const std::string repo_ref = options.ref_override.empty() ? manifest.repo_ref : options.ref_override;
 
 	auto has_placeholder = [](const std::string &val, const std::string &needle) {
 		return val.find(needle) != std::string::npos;
@@ -688,32 +684,54 @@ std::string render_description_yml(const DescriptionOptions &options, std::strin
 	return out.str();
 }
 
+std::string render_description_yml(const DescriptionOptions &options, std::string &error) {
+	Manifest manifest;
+	if (!load_project_manifest(options.dir, manifest, error)) {
+		return {};
+	}
+	const auto &repo_ref = options.ref_override.empty() ? manifest.repo_ref : options.ref_override;
+	return render_description_yml(options, manifest, repo_ref, error);
+}
+
 int cmd_description(const DescriptionOptions &options) {
 	std::string err;
-	const std::string yml = render_description_yml(options, err);
+	Manifest manifest;
+	if (!load_project_manifest(options.dir, manifest, err)) {
+		std::cerr << "error: " << err << "\n";
+		return 1;
+	}
+
+	std::string effective_ref = options.ref_override.empty() ? manifest.repo_ref : options.ref_override;
+	if (options.ref_override.empty() && effective_ref == "main") {
+		auto git = run_process({"git", "rev-parse", "--verify", "HEAD"}, options.dir);
+		auto &sha = git.stdout_text;
+		while (!sha.empty() && (sha.back() == '\r' || sha.back() == '\n')) {
+			sha.pop_back();
+		}
+		if (git.exit_code == 0 && sha.size() == 40 && sha.find_first_not_of("0123456789abcdef") == std::string::npos) {
+			effective_ref = sha;
+		}
+	}
+
+	const std::string yml = render_description_yml(options, manifest, effective_ref, err);
 	if (!err.empty()) {
 		std::cerr << "error: " << err << "\n";
 		return 1;
 	}
 
-	Manifest manifest;
-	std::string manifest_err;
-	if (load_project_manifest(options.dir, manifest, manifest_err)) {
-		const std::string effective_ref = options.ref_override.empty() ? manifest.repo_ref : options.ref_override;
-		if (manifest.repo_github.find("your-extension") != std::string::npos) {
-			std::cerr << "note: repo.github still uses placeholder '" << manifest.repo_github
+	if (manifest.repo_github.find("your-extension") != std::string::npos) {
+		std::cerr << "note: repo.github still uses placeholder '" << manifest.repo_github
+		          << "'; update macroduck.toml before submitting.\n";
+	}
+	for (const auto &m : manifest.maintainers) {
+		if (m.find("your-github-handle") != std::string::npos) {
+			std::cerr << "note: extension.maintainers still uses placeholder '" << m
 			          << "'; update macroduck.toml before submitting.\n";
+			break;
 		}
-		for (const auto &m : manifest.maintainers) {
-			if (m.find("your-github-handle") != std::string::npos) {
-				std::cerr << "note: extension.maintainers still uses placeholder '" << m
-				          << "'; update macroduck.toml before submitting.\n";
-				break;
-			}
-		}
-		if (effective_ref == "main") {
-			std::cerr << "note: repo.ref is 'main'; pass --ref <commit-sha> for duckdb/community-extensions submissions.\n";
-		}
+	}
+	if (effective_ref == "main") {
+		std::cerr << "note: repo.ref is 'main'; pass --ref <commit-sha> for duckdb/community-extensions submissions.\n";
 	}
 
 	if (options.out_path.empty()) {
