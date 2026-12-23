@@ -1,4 +1,5 @@
 #include "commands.hpp"
+#include "macroduck_version.hpp"
 #include "sqllogictest.hpp"
 #include "toml_mini.hpp"
 
@@ -189,7 +190,21 @@ static void test_description_and_init_options() {
 	std::filesystem::remove_all(base, ec);
 }
 
+static void test_version_metadata() {
+	const std::string ver = macroduck::kVersion;
+	const std::string commit = macroduck::kGitCommit;
+	expect(!ver.empty(), "version string must not be empty");
+	expect(ver[0] != 'v', "version string must not start with 'v'");
+	expect(ver.find(' ') == std::string::npos && ver.find('\t') == std::string::npos &&
+	           ver.find('\n') == std::string::npos,
+	       "version string must not contain whitespace");
+	expect(ver.find("$Format:") == std::string::npos, "version string contains unsubstituted git format");
+	expect(!commit.empty(), "git commit string must not be empty");
+	expect(commit.find("$Format:") == std::string::npos, "git commit string contains unsubstituted git format");
+}
+
 int main() {
+	test_version_metadata();
 	test_manifest_parser();
 	test_extension_name_validation();
 	test_sqllogictest_parser();

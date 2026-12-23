@@ -37,6 +37,8 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: lukka/get-cmake@latest
 
@@ -61,6 +63,7 @@ jobs:
             cp "build/macroduck${EXE}" "dist/${ASSET}"
           fi
           chmod +x "dist/${ASSET}" || true
+          "dist/${ASSET}" --version
 
       - uses: actions/upload-artifact@v4
         with:
@@ -76,6 +79,8 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
         with:
           fetch-depth: 0
 

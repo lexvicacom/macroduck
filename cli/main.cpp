@@ -1,4 +1,5 @@
 #include "commands.hpp"
+#include "macroduck_version.hpp"
 
 #include <iostream>
 #include <string>
@@ -7,7 +8,7 @@
 namespace {
 
 void print_usage() {
-	std::cout << "macroduck - DuckDB SQL macro extension packager\n\n"
+	std::cout << "macroduck " << macroduck::kVersion << " - DuckDB SQL macro extension packager\n\n"
 	          << "Usage:\n"
 	          << "  macroduck init <name> [--dir <path>] [--description <text>] [--repo <owner/repo>]\n"
 	          << "                        [--license <id>] [--maintainer <handle>] [--dedicated-schema]\n"
@@ -16,7 +17,8 @@ void print_usage() {
 	          << "  macroduck check [dir] [--duckdb <path>] [--no-duckdb]\n"
 	          << "  macroduck test [dir] [--duckdb <path>] [--extension <path>]\n"
 	          << "  macroduck description [dir] [--out <path>] [--ref <ref>] [--version <ver>]\n"
-	          << "                              [--with-comments]\n";
+	          << "                              [--with-comments]\n"
+	          << "  macroduck --version\n";
 }
 
 bool take_flag_value(const std::vector<std::string> &args, std::size_t &i, std::string &out) {
@@ -44,6 +46,11 @@ int main(int argc, char **argv) {
 
 	if (cmd == "-h" || cmd == "--help" || cmd == "help") {
 		print_usage();
+		return 0;
+	}
+
+	if (cmd == "-v" || cmd == "-V" || cmd == "--version" || cmd == "version") {
+		std::cout << "macroduck " << macroduck::kVersion << "\n";
 		return 0;
 	}
 

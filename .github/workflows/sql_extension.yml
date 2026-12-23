@@ -108,9 +108,18 @@ jobs:
         env:
           DUCKDB_VERSION: ${{ inputs.duckdb_version }}
         run: |
-          curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/duckdb_cli-linux-amd64.zip" -o /tmp/duckdb.zip
-          unzip -q /tmp/duckdb.zip -d /tmp/duckdb-bin
-          echo "/tmp/duckdb-bin" >> "$GITHUB_PATH"
+          set -euo pipefail
+          duck_dir="/tmp/duckdb-bin"
+          rm -rf "$duck_dir"
+          mkdir -p "$duck_dir"
+          (
+            cd "$duck_dir"
+            curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/duckdb-cli-linux-amd64.tar.gz" -o duckdb.tar.gz
+            tar -xzf duckdb.tar.gz
+            rm -f duckdb.tar.gz
+          )
+          "${duck_dir}/duckdb" --version
+          echo "$duck_dir" >> "$GITHUB_PATH"
 
       - name: Validate and test SQL macros
         env:

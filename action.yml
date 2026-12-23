@@ -121,23 +121,24 @@ runs:
         set -euo pipefail
 
         case "${PLAT_OS}-${PLAT_ARCH}" in
-          linux-amd64)   duck_zip="duckdb_cli-linux-amd64.zip" ;;
-          linux-arm64)   duck_zip="duckdb_cli-linux-arm64.zip" ;;
-          osx-arm64|osx-amd64) duck_zip="duckdb_cli-osx-universal.zip" ;;
-          windows-amd64) duck_zip="duckdb_cli-windows-amd64.zip" ;;
+          linux-amd64)   duck_archive="duckdb-cli-linux-amd64.tar.gz" ;;
+          linux-arm64)   duck_archive="duckdb-cli-linux-arm64.tar.gz" ;;
+          osx-arm64)     duck_archive="duckdb-cli-osx-arm64.tar.gz" ;;
+          osx-amd64)     duck_archive="duckdb-cli-osx-amd64.tar.gz" ;;
+          windows-amd64) duck_archive="duckdb-cli-windows-amd64.tar.gz" ;;
+          windows-arm64) duck_archive="duckdb-cli-windows-arm64.tar.gz" ;;
           *) echo "error: no DuckDB CLI archive configured for ${PLAT_OS}-${PLAT_ARCH}" >&2; exit 1 ;;
         esac
 
         duck_dir="${RUNNER_TEMP}/duckdb-bin"
         rm -rf "$duck_dir"
         mkdir -p "$duck_dir"
-        curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/${duck_zip}" -o "${RUNNER_TEMP}/duckdb.zip"
-        if command -v unzip >/dev/null 2>&1; then
-          unzip -q "${RUNNER_TEMP}/duckdb.zip" -d "$duck_dir"
-        else
-          python3 -m zipfile -e "${RUNNER_TEMP}/duckdb.zip" "$duck_dir"
-        fi
-        rm -f "${RUNNER_TEMP}/duckdb.zip"
+        (
+          cd "$duck_dir"
+          curl -fsSL "https://github.com/duckdb/duckdb/releases/download/${DUCKDB_VERSION}/${duck_archive}" -o duckdb.tar.gz
+          tar -xzf duckdb.tar.gz
+          rm -f duckdb.tar.gz
+        )
         echo "$duck_dir" >> "$GITHUB_PATH"
 
     - name: Run macroduck

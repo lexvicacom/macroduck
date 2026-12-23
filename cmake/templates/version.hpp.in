@@ -1,0 +1,8 @@
+#pragma once
+
+namespace macroduck {
+
+inline constexpr const char *kVersion = "@MACRODUCK_VERSION_FULL@";
+inline constexpr const char *kGitCommit = "@MACRODUCK_GIT_COMMIT@";
+
+} // namespace macroduck

@@ -10,7 +10,18 @@ if(COMMAND build_loadable_extension)
     return()
 endif()
 
-project(macroduck LANGUAGES CXX)
+set(MACRODUCK_VERSION "" CACHE STRING "Override macroduck version string (defaults to git describe)")
+include("${CMAKE_CURRENT_LIST_DIR}/cmake/version.cmake")
+macroduck_resolve_version("${CMAKE_CURRENT_SOURCE_DIR}")
+
+project(macroduck VERSION ${MACRODUCK_VERSION_NUMERIC} LANGUAGES CXX)
+
+message(STATUS "macroduck version: ${MACRODUCK_VERSION_FULL}")
+configure_file(
+    "${CMAKE_CURRENT_SOURCE_DIR}/cmake/templates/version.hpp.in"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/macroduck_version.hpp"
+    @ONLY
+)
 
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
@@ -31,7 +42,10 @@ set_target_properties(macroduck_cli_lib PROPERTIES
     CXX_STANDARD_REQUIRED ON
     CXX_EXTENSIONS OFF
 )
-target_include_directories(macroduck_cli_lib PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/cli")
+target_include_directories(macroduck_cli_lib PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}/cli"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated"
+)
 target_compile_options(macroduck_cli_lib PRIVATE ${MACRODUCK_WARNINGS})
 
 add_executable(macroduck cli/main.cpp)
@@ -54,4 +68,5 @@ if(BUILD_TESTING)
     target_link_libraries(cli_tests PRIVATE macroduck_cli_lib)
     target_compile_options(cli_tests PRIVATE ${MACRODUCK_WARNINGS})
     add_test(NAME cli_tests COMMAND cli_tests)
+    add_test(NAME cli_version COMMAND macroduck --version)
 endif()

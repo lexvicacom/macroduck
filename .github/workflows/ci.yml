@@ -20,21 +20,23 @@ jobs:
         include:
           - name: linux-amd64
             os: ubuntu-24.04
-            duck_zip: duckdb_cli-linux-amd64.zip
+            duck_archive: duckdb-cli-linux-amd64.tar.gz
             exe: ""
           - name: osx-arm64
             os: macos-15
-            duck_zip: duckdb_cli-osx-universal.zip
+            duck_archive: duckdb-cli-osx-arm64.tar.gz
             exe: ""
           - name: windows-amd64
             os: windows-2025
-            duck_zip: duckdb_cli-windows-amd64.zip
+            duck_archive: duckdb-cli-windows-amd64.tar.gz
             exe: ".exe"
     defaults:
       run:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - uses: lukka/get-cmake@latest
 
@@ -44,18 +46,20 @@ jobs:
 
       - name: Install DuckDB CLI
         env:
-          DUCK_ZIP: ${{ matrix.duck_zip }}
+          DUCK_ARCHIVE: ${{ matrix.duck_archive }}
+          EXE: ${{ matrix.exe }}
         run: |
           set -euo pipefail
           duck_dir="${RUNNER_TEMP}/duckdb-bin"
+          rm -rf "$duck_dir"
           mkdir -p "$duck_dir"
-          curl -fsSL "https://github.com/duckdb/duckdb/releases/download/v2.0.1/${DUCK_ZIP}" -o "${RUNNER_TEMP}/duckdb.zip"
-          if command -v unzip >/dev/null 2>&1; then
-            unzip -q "${RUNNER_TEMP}/duckdb.zip" -d "$duck_dir"
-          else
-            python3 -m zipfile -e "${RUNNER_TEMP}/duckdb.zip" "$duck_dir"
-          fi
-          rm -f "${RUNNER_TEMP}/duckdb.zip"
+          (
+            cd "$duck_dir"
+            curl -fsSL "https://github.com/duckdb/duckdb/releases/download/v2.0.1/${DUCK_ARCHIVE}" -o duckdb.tar.gz
+            tar -xzf duckdb.tar.gz
+            rm -f duckdb.tar.gz
+          )
+          "${duck_dir}/duckdb${EXE}" --version
           echo "$duck_dir" >> "$GITHUB_PATH"
 
       - name: Build CLI and run unit tests
@@ -74,6 +78,7 @@ jobs:
           else
             bin="build/macroduck${EXE}"
           fi
+          "$bin" --version
           "$bin" check examples/sample_macros
           "$bin" test examples/sample_macros
           "$bin" description examples/sample_macros

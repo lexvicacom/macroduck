@@ -1,6 +1,7 @@
 #include "macroduck/runtime.hpp"
 
 #include "duckdb/common/exception.hpp"
+#include "duckdb/common/identifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
@@ -14,12 +15,6 @@
 #include <unordered_map>
 #include <utility>
 #include <vector>
-
-#if __has_include("duckdb/common/identifier.hpp")
-#define MACRODUCK_DUCKDB_V2 1
-#else
-#define MACRODUCK_DUCKDB_V2 0
-#endif
 
 namespace macroduck {
 namespace {
@@ -58,13 +53,9 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 	if (!options.description.empty()) {
 		loader.SetDescription(options.description);
 	}
-#if MACRODUCK_DUCKDB_V2
 	if (options.dedicated_schema) {
 		loader.UseDedicatedSchemaForExtension();
 	}
-#else
-	(void)options.dedicated_schema;
-#endif
 
 	std::vector<duckdb::unique_ptr<duckdb::CreateMacroInfo>> merged;
 	std::unordered_map<MacroKey, std::size_t, MacroKeyHash> index_by_key;
@@ -77,11 +68,7 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 			sql.assign(reinterpret_cast<const char *>(chunk.data), chunk.size);
 		}
 
-#if MACRODUCK_DUCKDB_V2
 		auto parser = duckdb::Parser::GetBuiltinParser();
-#else
-		duckdb::Parser parser;
-#endif
 		try {
 			parser.ParseQuery(sql);
 		} catch (const std::exception &ex) {
@@ -110,7 +97,6 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 			std::string schema_str;
 			std::string name_str;
 
-#if MACRODUCK_DUCKDB_V2
 			const auto &qname = info->GetQualifiedName();
 			if (!qname.Catalog().empty()) {
 				throw duckdb::InvalidInputException(
@@ -131,18 +117,6 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 					}
 				}
 			}
-#else
-			if (!info->catalog.empty()) {
-				throw duckdb::InvalidInputException(
-				    "macroduck: catalog-qualified macro names are not allowed ('%s.%s' in '%s')",
-				    info->catalog, info->name, chunk_name);
-			}
-			if (info->schema.empty()) {
-				info->schema = DEFAULT_SCHEMA;
-			}
-			schema_str = info->schema;
-			name_str = info->name;
-#endif
 
 			info->temporary = true;
 			info->internal = true;
