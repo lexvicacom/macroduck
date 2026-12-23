@@ -131,7 +131,7 @@ To add checks to an existing workflow, use the composite action:
 
 ### Sign your own releases in GitHub Actions
 
-For a private distribution, keep `run_native_build` enabled on tags, set `publish_release: false`, and add a tag-only release job that depends on the `extension` job. Follow the `duckdb-x12` pattern. Download the native build artifacts, pass your RSA private key to the packaging step via the `DUCKDB_EXTENSION_SIGNING_PK` Actions secret, then sign and verify each binary before publishing. Adapt the packaging script’s extension name and platform list to match your build. [Example workflow](https://github.com/AlexJReid/duckdb-x12-scanner/blob/5956a67df1dc290bf487a401fdf80fc1c45e47f5/.github/workflows/ci.yml) · [Packaging script](https://github.com/AlexJReid/duckdb-x12-scanner/blob/5956a67df1dc290bf487a401fdf80fc1c45e47f5/scripts/package_release.py)
+For a private distribution, keep `run_native_build` enabled on tags and leave `publish_release` disabled. Copy the example to `scripts/package_release.py` in your extension repository and run it in a release job after downloading the extension build artifacts. Match the DuckDB version and platform arguments to your build and store your RSA private key in the `DUCKDB_EXTENSION_SIGNING_PK` Actions secret. The script signs and verifies the binaries and stages them for publishing. [Packaging script](examples/package_release.py)
 
 Host the packaged repository tree, including `.well-known/duckdb-extension-repo.json` with the public key. Users register the repository and run `INSTALL` from it by name. DuckDB pins the public key at registration and verifies signatures on load. [DuckDB extension distribution](https://duckdb.org/docs/current/extensions/extension_distribution)
 

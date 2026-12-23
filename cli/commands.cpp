@@ -519,45 +519,7 @@ std::string render_init_workflow(const InitOptions &options) {
 	wf << "      run_native_build: ${{ github.ref_type == 'tag' }}\n";
 	wf << "      # publish_release: true       # Attach binaries to GitHub Release (requires permissions: contents: write)\n";
 	wf << "      # generate_description: true  # Emit commented description.yml artifact for community-extensions\n";
-	wf << R"CI(
-  # To self-sign releases, leave publish_release disabled and uncomment this job.
-  # Adapt scripts/package_release.py for your extension name and build platforms:
-  # https://github.com/AlexJReid/duckdb-x12-scanner/blob/5956a67df1dc290bf487a401fdf80fc1c45e47f5/scripts/package_release.py
-  # Store the private key in the DUCKDB_EXTENSION_SIGNING_PK Actions secret.
-  # signed_release:
-  #   if: github.event_name == 'push' && github.ref_type == 'tag'
-  #   needs: extension
-  #   runs-on: ubuntu-24.04
-  #   permissions:
-  #     contents: write
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #       with:
-  #         persist-credentials: false
-  #     - uses: actions/download-artifact@v4
-  #       with:
-)CI";
-	wf << "  #         pattern: " << options.name << "-*-extension-*\n";
-	wf << R"CI(  #         path: artifacts
-  #     - name: Sign and package extension binaries
-  #       env:
-  #         DUCKDB_EXTENSION_SIGNING_PK: ${{ secrets.DUCKDB_EXTENSION_SIGNING_PK }}
-  #       run: |
-  #         # Match the DuckDB version and platforms used by the extension job.
-  #         python3 scripts/package_release.py 2.0.1 linux_amd64 linux_arm64 osx_arm64 windows_amd64
-  #         tar -czf release/extension-repository.tar.gz -C release/repository .
-  #     - name: Publish signed assets
-  #       env:
-  #         GH_TOKEN: ${{ github.token }}
-  #         TAG: ${{ github.ref_name }}
-  #       run: |
-  #         assets=(release/*.duckdb_extension release/extension-repository.tar.gz)
-  #         if gh release view -- "$TAG" >/dev/null; then
-  #           gh release upload --clobber -- "$TAG" "${assets[@]}"
-  #         else
-  #           gh release create --verify-tag --generate-notes -- "$TAG" "${assets[@]}"
-  #         fi
-)CI";
+	wf << "      # Self-signing example: https://github.com/lexvicacom/macroduck/blob/main/examples/package_release.py\n";
 	return wf.str();
 }
 
