@@ -6,7 +6,7 @@
 
 ## Why
 
-`macroduck` is a small CLI and GitHub Action for developing and distributing DuckDB SQL macros as native extensions. Other CI systems can run the CLI directly and adapt the build steps from the [reusable GitHub Actions workflow](.github/workflows/sql_extension.yml).
+`macroduck` is a small CLI and GitHub Action for developing and distributing DuckDB SQL macros as native extensions.
 
 Sharing DuckDB SQL macros has usually meant choosing one of two approaches.
 
@@ -62,6 +62,8 @@ Requires CMake 3.20+ and a C++20 compiler. Builds derive their version from Git 
 
 ## Quick start
 
+>[macroduck-demo](https://github.com/lexvicacom/macroduck-demo) is a repo bootstrapped by `macroduck init ...`
+
 Scaffold a new extension directory:
 
 ```bash
@@ -76,6 +78,8 @@ macroduck test ../my_macros
 ```
 
 SQL files may only contain `CREATE MACRO` and `CREATE TABLE MACRO` statements (without catalogue prefixes). Define overloads in a single comma-separated `CREATE MACRO` statement, and use `--dedicated-schema` (or `DEDICATED_SCHEMA` in CMake) to scope macros to an extension schema.
+
+Edit the `.toml` configuration file to specify metadata, provide additional `.sql` files, etc.
 
 [examples/sample_macros](examples/sample_macros) shows scalar macros, default and typed parameters, overloads, composition, and table macros working together.
 
