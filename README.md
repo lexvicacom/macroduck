@@ -4,9 +4,9 @@
 
 ![Scrooge McDuck](https://media.giphy.com/media/13yNFN1TlNCjC0/200w.gif)
 
-Writing SQL macros in DuckDB is straightforward. Packaging them as a proper DuckDB extension is usually less so: you end up with a C++ wrapper, DuckDB's extension build machinery, and cross-platform CI to keep working.
+Writing SQL macros in DuckDB is straightforward. With `macroduck`, sharing them is too. Ship a whole set of macros as one extension. Users run `INSTALL` and `LOAD`, and DuckDB fetches the build for their version and platform. There’s no SQL script to copy or rerun, and DuckDB verifies the signature of Community Extensions when it loads them. [DuckDB extension distribution](https://duckdb.org/docs/current/extensions/extension_distribution)
 
-`macroduck` wraps that plumbing so your extension repo only contains SQL macros and tests. It handles validation, testing, packaging, and GitHub Actions builds for DuckDB 2.0+.
+You write SQL macros and tests. `macroduck` generates the C++ wrapper, handles the DuckDB build plumbing and gives you a GitHub Actions workflow for cross-platform releases. It targets DuckDB 2.0+.
 
 ## Install
 
@@ -46,7 +46,7 @@ ctest --test-dir build -C Release --output-on-failure
 ./build/macroduck --version
 ```
 
-The version string comes from `git describe --tags` (matching `v[0-9]*`). Untagged checkouts build as `0.0.0-dev+<short-sha>` (with `-dirty` if the tree has uncommitted changes), and source tarballs created with `git archive` read the version from `cmake/git_archival.txt`. You can override it explicitly at configure time with `-DMACRODUCK_VERSION=0.1.0`.
+Builds derive their version from Git tags or archive metadata. Override it with `-DMACRODUCK_VERSION=0.1.0`.
 
 ## Quick start
 
@@ -54,19 +54,6 @@ Scaffold a new extension directory:
 
 ```bash
 macroduck init my_macros --dir ../my_macros --repo owner/my_macros --maintainer your-handle
-```
-
-That gives you a small SQL-only repo:
-
-```text
-my_macros/
-├── sql/macros.sql              # DuckDB SQL macros
-├── test/sql/my_macros.test     # SQL logic tests
-├── macroduck.toml              # name, version, description, license
-├── CMakeLists.txt              # pulls in macroduck
-├── Makefile                    # DuckDB extension build entry point
-├── extension_config.cmake      # DuckDB extension manifest
-└── .github/workflows/ci.yml    # GitHub Actions CI and release workflow
 ```
 
 Add your macros to `sql/macros.sql`, write tests in `test/sql/`, and run them against the DuckDB CLI:
@@ -80,18 +67,9 @@ macroduck test ../my_macros
 
 ## Running and distributing extensions
 
-### Local and unsigned
+### Local testing
 
-While writing macros, you do not need to compile anything:
-
-```bash
-macroduck check .
-macroduck test .
-```
-
-If you do not have a C++ toolchain installed, it is easier to grab the compiled `.duckdb_extension` binary from your repo's release attachments (see the next section). If you want to build it on your own machine instead, see [Compiling an extension locally](#compiling-an-extension-locally).
-
-Once you have a compiled binary, test or load it in unsigned mode:
+Run `check` and `test` against your SQL during development. To try the compiled extension, download it from your GitHub Release or [build it locally](#compiling-an-extension-locally).
 
 ```bash
 macroduck test . --extension path/to/my_macros.duckdb_extension
@@ -100,7 +78,7 @@ duckdb -unsigned -c "LOAD 'path/to/my_macros.duckdb_extension'; SELECT my_macros
 
 ### Private builds via GitHub Actions
 
-If you want compiled binaries for Linux, macOS, and Windows without installing a C++ toolchain locally, create `.github/workflows/ci.yml` and point it at the reusable workflow:
+The workflow scaffolded by `macroduck init` can build binaries for Linux, macOS and Windows. For an existing repo, add the reusable workflow to `.github/workflows/ci.yml`:
 
 ```yaml
 name: ci
@@ -125,7 +103,7 @@ jobs:
 
 Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag compiles `.duckdb_extension` binaries via `duckdb/extension-ci-tools` and attaches them to the GitHub Release.
 
-To host those internally, copy the release binaries to your own HTTP or S3 bucket so colleagues can run `INSTALL my_macros FROM 'https://internal.example.com/duckdb';`. If your organisation requires signed extensions, sign the binaries with your own key in your release job before uploading them. If you already have a workflow and just want the CLI step, use the composite action directly:
+To add checks to an existing workflow, use the composite action:
 
 ```yaml
 - uses: actions/checkout@v4
@@ -135,6 +113,12 @@ To host those internally, copy the release binaries to your own HTTP or S3 bucke
     duckdb-version: v2.0.1
 ```
 
+### Sign your own releases in GitHub Actions
+
+For a private distribution, keep `run_native_build` enabled on tags, set `publish_release: false`, and add a tag-only release job that depends on the `extension` job. Follow the `duckdb-x12` pattern. Download the native build artifacts, pass your RSA private key to the packaging step via the `DUCKDB_EXTENSION_SIGNING_PK` Actions secret, then sign and verify each binary before publishing. Adapt the packaging script’s extension name and platform list to match your build. [Example workflow](https://github.com/AlexJReid/duckdb-x12-scanner/blob/5956a67df1dc290bf487a401fdf80fc1c45e47f5/.github/workflows/ci.yml) · [Packaging script](https://github.com/AlexJReid/duckdb-x12-scanner/blob/5956a67df1dc290bf487a401fdf80fc1c45e47f5/scripts/package_release.py)
+
+Host the packaged repository tree, including `.well-known/duckdb-extension-repo.json` with the public key. Users register the repository and run `INSTALL` from it by name. DuckDB pins the public key at registration and verifies signatures on load. [DuckDB extension distribution](https://duckdb.org/docs/current/extensions/extension_distribution)
+
 ### DuckDB Community Extensions
 
 To publish via `INSTALL ... FROM community`:
@@ -142,7 +126,7 @@ To publish via `INSTALL ... FROM community`:
 1. Generate `description.yml` using whichever route suits you:
    - At init time: `macroduck init my_macros --with-description`
    - At release time: `macroduck description . --ref <40-char-commit-sha> --with-comments --out description.yml`
-   - In CI: set `generate_description: true` in `sql_extension.yml` to upload a `description-yml` artifact
+   - In CI: set `generate_description: true` in `sql_extension.yml` to upload a `description-yml` workflow artifact
 2. Check the `# EDIT:` comments and fill in `maintainers`, `repo.github`, `repo.ref` (pinned to a commit SHA), and the `docs` examples.
 3. Open a pull request against [duckdb/community-extensions](https://github.com/duckdb/community-extensions) adding `extensions/<name>/description.yml`.
 
@@ -157,27 +141,9 @@ For reproducible Community Extensions builds, pin `macroduck` in your `CMakeList
 
 ## How it works
 
-### CMake SQL embedding
+[CMake](cmake/macroduck.cmake) embeds the SQL as raw bytes and generates a wrapper for DuckDB’s standard extension build. At load time, the [runtime](runtime/) parses macro definitions, resolves typed defaults and overloads, and registers temporary macros in the system catalogue. They work with read-only databases and leave database files untouched.
 
-[cmake/macroduck.cmake](cmake/macroduck.cmake) and [cmake/embed_sql.cmake](cmake/embed_sql.cmake) embed every `.sql` file listed in `SQL_FILES` as raw bytes in a generated header, sidestepping compiler string-literal limits and delimiter edge cases. They generate the extension wrapper and pass it to DuckDB's standard static and loadable extension macros. Nothing beyond CMake is needed at configure time, so cross-platform builds behave cleanly on Linux, macOS, Windows, musl, mingw, and Wasm.
-
-### Tiny C++ runtime
-
-[runtime/](runtime/) parses the embedded SQL at load time using DuckDB's built-in parser (targeting DuckDB 2.0). It rejects anything other than `CREATE MACRO` and `CREATE TABLE MACRO` statements, blocks catalog-qualified names, default-binds typed macro parameters so overload resolution works without a `ClientContext`, and merges repeated macro definitions across files. Macros are registered as temporary internal entries in DuckDB's `system` catalog so they work against read-only databases and do not pollute user files.
-
-### Zero-dependency CLI
-
-[cli/](cli/) builds a single standalone binary with no third-party dependencies:
-
-- `macroduck init` scaffolds a SQL-only extension repo (add `--with-description` for a commented `description.yml`).
-- `macroduck check` checks `macroduck.toml`, required build files, macro-only rules, and DuckDB syntax.
-- `macroduck test` runs `test/sql/*.test` against either raw SQL files or a compiled `.duckdb_extension` via `--extension`.
-- `macroduck description` renders a `duckdb/community-extensions` descriptor (`--out`, `--ref`, `--version`, `--with-comments`).
-- `macroduck --version` prints the version stamped from git tags at build time.
-
-### GitHub Actions and releases
-
-[action.yml](action.yml), [.github/workflows/sql_extension.yml](.github/workflows/sql_extension.yml), and [.github/workflows/release.yml](.github/workflows/release.yml) cover CI and publishing. On every `v*` tag, `release.yml` builds and publishes prebuilt CLI binaries (`linux-amd64`, `linux-arm64`, `osx-arm64`, `windows-amd64.exe`), a `macroduck-<tag>-src.tar.gz` source tarball, and `SHA256SUMS.txt`. When called against a branch or commit instead of a tag, the workflow and action fall back to building the CLI from source.
+The standalone [CLI](cli/) scaffolds projects, validates and tests macros, and generates Community Extensions descriptors. The [reusable workflow](.github/workflows/sql_extension.yml) and [composite action](action.yml) use release binaries for tags and build the CLI from source for branches or commits.
 
 ### Pinned `CMakeLists.txt` example
 
@@ -210,7 +176,7 @@ macroduck_sql_extension(
 
 ## Compiling an extension locally
 
-If you have a C++ compiler and CMake installed and would rather build a `.duckdb_extension` locally than pull it from CI, clone `duckdb` and `extension-ci-tools` alongside your extension and run `make release` like so:
+With a C++ compiler and CMake installed, run these commands from your extension repo:
 
 ```bash
 git clone --depth 1 --branch v2.0.1 https://github.com/duckdb/duckdb.git
