@@ -4,9 +4,19 @@
 
 ![Scrooge McDuck](https://media.giphy.com/media/13yNFN1TlNCjC0/200w.gif)
 
-Writing SQL macros in DuckDB is straightforward. With `macroduck`, sharing them is too. Ship a whole set of macros as one extension. Users run `INSTALL` and `LOAD`, and DuckDB fetches the build for their version and platform. There’s no SQL script to copy or rerun, and DuckDB verifies the signature of Community Extensions when it loads them. [DuckDB extension distribution](https://duckdb.org/docs/current/extensions/extension_distribution)
+## Why
 
-You write SQL macros and tests. `macroduck` generates the C++ wrapper, handles the DuckDB build plumbing and gives you a GitHub Actions workflow for cross-platform releases. It targets DuckDB 2.0+.
+Until now, sharing DuckDB SQL macros meant picking between two awkward trade-offs:
+
+1. **Loading raw SQL from remote URLs, Gists, or copied scripts at runtime**: fast to publish, at the cost of live network fetches in every session, unverified remote SQL execution, broken links, and user-level `CREATE MACRO` statements that mutate database files and fail on read-only connections.
+2. **Wrapping macros in a full C++ extension template**: gives you a real extension binary, at the cost of splitting parameter lists and SQL bodies across C++ structs, carrying gigabytes of DuckDB submodules, compiling C++ locally just to test a SQL edit, and maintaining C++ glue across every repo when DuckDB internals evolve.
+
+`macroduck` hits the sweet spot that was missing: **authoring at SQL speed, shipping with native extension guarantees**.
+
+- **Author in pure SQL**: Write normal `.sql` macros and `.test` files, and validate them locally in milliseconds against the stock `duckdb` CLI with zero C++ code or submodules in your repository. `macroduck` generates the C++ wrapper, handles the DuckDB 2.0+ build plumbing, and gives you a GitHub Actions workflow for cross-platform releases.
+- **Native distribution model**: Ship a whole library of macros as a single `.duckdb_extension` via DuckDB Community Extensions or your own private repository. Users run `INSTALL` and `LOAD`, and DuckDB fetches the matching binary for their version and platform.
+- **Verified signatures and offline execution**: DuckDB verifies cryptographic signatures on load for both Community Extensions and self-signed private repositories, and installed extensions run completely offline with zero runtime HTTP calls. [DuckDB extension distribution](https://duckdb.org/docs/current/extensions/extension_distribution)
+- **Clean catalogue guarantees**: Macros register at load time as temporary internal system entries (optionally scoped to a dedicated schema), so they work on read-only databases and leave `.duckdb` files untouched.
 
 ## Install
 
