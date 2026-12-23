@@ -36,7 +36,7 @@ on:
         type: boolean
         default: true
       publish_release:
-        description: Publish compiled extension binaries to the caller's GitHub Release (tags only; caller must grant contents write)
+        description: Publish extension ZIP archives to the caller's GitHub Release (tags only; caller must grant contents write)
         required: false
         type: boolean
         default: false
@@ -145,7 +145,7 @@ jobs:
         if: inputs.generate_description
         uses: actions/upload-artifact@v4
         with:
-          name: description-yml
+          name: description.yml
           path: description.yml
           if-no-files-found: error
 
@@ -181,7 +181,7 @@ jobs:
         if: inputs.generate_description
         uses: actions/download-artifact@v4
         with:
-          name: description-yml
+          name: description.yml
           path: release
 
       - name: Stage release assets
@@ -205,7 +205,7 @@ jobs:
               echo "error: missing ${EXT_NAME}${suffix} in ${dir}" >&2
               exit 1
             fi
-            cp "$ext_file" "release/${EXT_NAME}-${DUCKDB_VERSION}-${platform}${suffix}"
+            zip -j "release/${EXT_NAME}-${DUCKDB_VERSION}-${platform}.zip" "$ext_file"
             count=$((count + 1))
           done
           if [ "$count" -eq 0 ]; then

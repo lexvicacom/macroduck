@@ -121,7 +121,7 @@ jobs:
       publish_release: ${{ github.ref_type == 'tag' }}
 ```
 
-Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag builds DuckDB's default distribution matrix, including `windows_amd64_mingw`, `wasm_mvp`, `wasm_eh`, and `wasm_threads`. With `publish_release: true`, the workflow attaches native `.duckdb_extension` and WebAssembly `.duckdb_extension.wasm` binaries to the GitHub Release. Use the semicolon-separated `exclude_archs` and `opt_in_archs` inputs to customize the matrix.
+Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag builds DuckDB's default distribution matrix, including `windows_amd64_mingw`, `wasm_mvp`, `wasm_eh`, and `wasm_threads`. With `publish_release: true`, the workflow attaches one `<extension>-<duckdb-version>-<platform>.zip` per platform to the GitHub Release. Each ZIP contains the original `<extension>.duckdb_extension` or `<extension>.duckdb_extension.wasm` filename. Extract a native ZIP before loading the extension with DuckDB. Use the semicolon-separated `exclude_archs` and `opt_in_archs` inputs to customize the matrix.
 
 To add checks to an existing workflow, use the composite action:
 
@@ -146,7 +146,7 @@ To publish via `INSTALL ... FROM community`:
 1. Generate `description.yml` using whichever route suits you:
    - At init time: `macroduck init my_macros --with-description`
    - At release time, run `macroduck description . --with-comments --out description.yml` from the checkout. When `repo.ref` is `main`, this uses the current Git HEAD commit if available. Pass `--ref <40-char-commit-sha>` to override it.
-   - In CI: set `generate_description: true` in `sql_extension.yml` to upload a `description-yml` workflow artifact
+   - In CI: set `generate_description: true` in `sql_extension.yml` to upload a `description.yml` workflow artifact
 2. Check the `# EDIT:` comments and fill in `maintainers`, `repo.github`, `repo.ref` (pinned to a commit SHA), and the `docs` examples.
 3. Open a pull request against [duckdb/community-extensions](https://github.com/duckdb/community-extensions) adding `extensions/<name>/description.yml`.
 
