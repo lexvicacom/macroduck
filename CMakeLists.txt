@@ -5,7 +5,6 @@ cmake_minimum_required(VERSION 3.20)
 #   expose macroduck_sql_extension() and do not define standalone CLI targets.
 # - Otherwise, build the standalone macroduck CLI and its unit tests.
 if(COMMAND build_loadable_extension)
-    set(MACRODUCK_ROOT_DIR "${CMAKE_CURRENT_LIST_DIR}" CACHE INTERNAL "Root directory of macroduck")
     include("${CMAKE_CURRENT_LIST_DIR}/cmake/macroduck.cmake")
     return()
 endif()

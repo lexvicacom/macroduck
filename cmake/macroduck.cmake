@@ -1,10 +1,5 @@
 include_guard(GLOBAL)
 
-set(MACRODUCK_CMAKE_DIR "${CMAKE_CURRENT_LIST_DIR}")
-if(NOT DEFINED MACRODUCK_ROOT_DIR)
-    get_filename_component(MACRODUCK_ROOT_DIR "${MACRODUCK_CMAKE_DIR}/.." ABSOLUTE)
-endif()
-
 function(_macroduck_to_pascal_case INPUT OUTPUT_VAR)
     string(REPLACE "_" ";" _PARTS "${INPUT}")
     set(_RESULT "")
@@ -21,6 +16,9 @@ function(_macroduck_to_pascal_case INPUT OUTPUT_VAR)
 endfunction()
 
 function(macroduck_sql_extension)
+    set(MACRODUCK_CMAKE_DIR "${CMAKE_CURRENT_FUNCTION_LIST_DIR}")
+    get_filename_component(MACRODUCK_ROOT_DIR "${MACRODUCK_CMAKE_DIR}/.." ABSOLUTE)
+
     cmake_parse_arguments(ARG "DEDICATED_SCHEMA" "NAME;DESCRIPTION;VERSION" "SQL_FILES" ${ARGN})
 
     if(ARG_UNPARSED_ARGUMENTS)
