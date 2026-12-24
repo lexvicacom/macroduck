@@ -11,7 +11,7 @@ struct InitOptions {
 	std::string name;
 	std::filesystem::path dir;
 	std::string description = "SQL macro extension for DuckDB";
-	std::string repo_github = "lexvicacom/your-extension";
+	std::string repo_github = "your-org-or-github-handle/your-extension";
 	std::string license = "MIT";
 	std::string maintainer = "your-github-handle";
 	bool dedicated_schema = false;

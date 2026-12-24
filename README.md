@@ -69,7 +69,7 @@ Requires CMake 3.20+ and a C++20 compiler. Builds derive their version from Git 
 Scaffold a new extension directory:
 
 ```bash
-macroduck init my_macros
+macroduck init my_macros [--repo your-org-or-github-handle/your-extension] [--maintainer your-github-handle]
 cd my_macros
 ```
 
