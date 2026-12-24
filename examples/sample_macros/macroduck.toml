@@ -6,6 +6,7 @@ license = "MIT"
 maintainers = ["your-github-handle"]
 sql_files = ["sql/scalar_macros.sql", "sql/table_macros.sql"]
 dedicated_schema = false
+excluded_platforms = "windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads"
 
 [repo]
 github = "lexvicacom/macroduck"

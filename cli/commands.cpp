@@ -409,7 +409,12 @@ std::string render_init_toml(const InitOptions &options, const std::vector<std::
 		toml << quote_toml_string(sql_files[i]);
 	}
 	toml << "]\n";
-	toml << "dedicated_schema = " << (options.dedicated_schema ? "true" : "false") << "\n\n";
+	toml << "dedicated_schema = " << (options.dedicated_schema ? "true" : "false") << "\n";
+	toml << "excluded_platforms = " << quote_toml_string(options.excluded_platforms) << "\n";
+	if (!options.opt_in_platforms.empty()) {
+		toml << "opt_in_platforms = " << quote_toml_string(options.opt_in_platforms) << "\n";
+	}
+	toml << "\n";
 	toml << "[repo]\n";
 	toml << "github = " << quote_toml_string(options.repo_github) << "\n";
 	toml << "ref = \"main\"\n\n";
@@ -517,6 +522,7 @@ std::string render_init_workflow(const InitOptions &options) {
 	wf << "      extension_name: " << options.name << "\n";
 	wf << "      macroduck_ref: " << yaml_scalar(options.macroduck_ref) << "\n";
 	wf << "      run_native_build: ${{ github.ref_type == 'tag' }}\n";
+	wf << "      # Target platforms default to excluded_platforms / opt_in_platforms in macroduck.toml\n";
 	wf << "      # publish_release: true       # Attach binaries to GitHub Release (requires permissions: contents: write)\n";
 	wf << "      # generate_description: true  # Emit commented description.yml artifact for community-extensions\n";
 	wf << "      # Self-signing example: https://github.com/lexvicacom/macroduck/blob/main/examples/package_release.py\n";
@@ -538,7 +544,7 @@ curl -fsSL https://raw.githubusercontent.com/lexvicacom/macroduck/main/scripts/i
 For Windows and other installation options, see the [MacroDuck instructions](https://github.com/lexvicacom/macroduck).
 
 1. Edit `sql/macros.sql` to define your macros. Update `test/sql/)markdown" << options.name << R"markdown(.test` to exercise them.
-2. Customize `macroduck.toml` with your extension metadata, including your GitHub repository, maintainers, and SQL examples.
+2. Customize `macroduck.toml` with your extension metadata, including your GitHub repository, maintainers, target platforms, and SQL examples.
 3. Review `.github/workflows/ci.yml` and adjust the workflow settings for your repository. By default, CI validates and tests your macros and builds unsigned extension binaries when you push a `v*` tag.
 
 Run these commands from your extension checkout to validate and test your macros.
@@ -625,7 +631,18 @@ int cmd_init(const InitOptions &options) {
 		std::cerr << "error: extension name '" << options.name << "' must match ^[a-z][a-z0-9_]*$\n";
 		return 1;
 	}
-	const fs::path target_dir = options.dir.empty() ? fs::path(options.name) : options.dir;
+	InitOptions normalized_opts = options;
+	std::string plat_err;
+	if (!normalize_platform_list(options.excluded_platforms, normalized_opts.excluded_platforms, plat_err)) {
+		std::cerr << "error: --excluded-platforms: " << plat_err << "\n";
+		return 1;
+	}
+	if (!normalize_platform_list(options.opt_in_platforms, normalized_opts.opt_in_platforms, plat_err)) {
+		std::cerr << "error: --opt-in-platforms: " << plat_err << "\n";
+		return 1;
+	}
+	const fs::path target_dir =
+	    normalized_opts.dir.empty() ? fs::path(normalized_opts.name) : normalized_opts.dir;
 	if (fs::exists(target_dir)) {
 		if (!fs::is_directory(target_dir) || !fs::is_empty(target_dir)) {
 			std::cerr << "error: target directory already exists and is not empty: " << target_dir << "\n";
@@ -635,16 +652,16 @@ int cmd_init(const InitOptions &options) {
 
 	const std::vector<std::string> sql_files = {"sql/macros.sql"};
 	const std::vector<std::pair<fs::path, std::string>> files = {
-	    {target_dir / "macroduck.toml", render_init_toml(options, sql_files)},
-	    {target_dir / "CMakeLists.txt", render_init_cmake(options, sql_files)},
-	    {target_dir / "Makefile", render_init_makefile(options)},
-	    {target_dir / "extension_config.cmake", render_init_extension_config(options)},
+	    {target_dir / "macroduck.toml", render_init_toml(normalized_opts, sql_files)},
+	    {target_dir / "CMakeLists.txt", render_init_cmake(normalized_opts, sql_files)},
+	    {target_dir / "Makefile", render_init_makefile(normalized_opts)},
+	    {target_dir / "extension_config.cmake", render_init_extension_config(normalized_opts)},
 	    {target_dir / "vcpkg.json", "{\n  \"dependencies\": []\n}\n"},
-	    {target_dir / "sql/macros.sql", render_init_sql(options)},
-	    {target_dir / "test/sql" / (options.name + ".test"), render_init_test(options)},
-	    {target_dir / ".github/workflows/ci.yml", render_init_workflow(options)},
+	    {target_dir / "sql/macros.sql", render_init_sql(normalized_opts)},
+	    {target_dir / "test/sql" / (normalized_opts.name + ".test"), render_init_test(normalized_opts)},
+	    {target_dir / ".github/workflows/ci.yml", render_init_workflow(normalized_opts)},
 	    {target_dir / ".gitignore", "build/\nduckdb/\nextension-ci-tools/\n*.duckdb\n*.duckdb.wal\n"},
-	    {target_dir / "README.md", render_init_readme(options)},
+	    {target_dir / "README.md", render_init_readme(normalized_opts)},
 	};
 
 	std::string err;
@@ -655,7 +672,14 @@ int cmd_init(const InitOptions &options) {
 		}
 	}
 
-	if (options.with_description) {
+	// Validate generated manifest (e.g. catch conflicting excluded/opt-in platforms).
+	Manifest check_manifest;
+	if (!load_project_manifest(target_dir, check_manifest, err)) {
+		std::cerr << "error: " << err << "\n";
+		return 1;
+	}
+
+	if (normalized_opts.with_description) {
 		DescriptionOptions desc_opts;
 		desc_opts.dir = target_dir;
 		desc_opts.with_comments = true;
@@ -670,8 +694,8 @@ int cmd_init(const InitOptions &options) {
 		}
 	}
 
-	std::cout << "Created macroduck SQL extension '" << options.name << "' in " << target_dir.string() << "\n";
-	if (options.with_description) {
+	std::cout << "Created macroduck SQL extension '" << normalized_opts.name << "' in " << target_dir.string() << "\n";
+	if (normalized_opts.with_description) {
 		std::cout << "Generated " << (target_dir / "description.yml").string()
 		          << " (review '# EDIT:' comments before submitting to duckdb/community-extensions)\n";
 	}
@@ -736,6 +760,28 @@ int cmd_check(const CheckOptions &options) {
 		if (!proc.error.empty() || proc.exit_code != 0) {
 			std::cerr << "error: DuckDB validation failed:\n"
 			          << (proc.error.empty() ? proc.stderr_text : proc.error) << "\n";
+			return 1;
+		}
+	}
+
+	if (!options.github_output_path.empty()) {
+		std::string existing;
+		if (fs::exists(options.github_output_path)) {
+			if (!read_file_text(options.github_output_path, existing, err)) {
+				std::cerr << "error: " << err << "\n";
+				return 1;
+			}
+			if (!existing.empty() && existing.back() != '\n') {
+				existing.push_back('\n');
+			}
+		}
+		std::ostringstream kv;
+		kv << existing;
+		kv << "manifest_extension_name=" << manifest.name << "\n";
+		kv << "manifest_excluded_platforms=" << manifest.excluded_platforms << "\n";
+		kv << "manifest_opt_in_platforms=" << manifest.opt_in_platforms << "\n";
+		if (!write_file_text(options.github_output_path, kv.str(), err)) {
+			std::cerr << "error: " << err << "\n";
 			return 1;
 		}
 	}
@@ -838,6 +884,9 @@ static std::string render_description_yml(const DescriptionOptions &options,
 	out << "  license: " << yaml_scalar(manifest.license) << "\n";
 	if (!manifest.excluded_platforms.empty()) {
 		out << "  excluded_platforms: " << yaml_quote(manifest.excluded_platforms) << "\n";
+	}
+	if (!manifest.opt_in_platforms.empty()) {
+		out << "  opt_in_platforms: " << yaml_quote(manifest.opt_in_platforms) << "\n";
 	}
 	if (!manifest.maintainers.empty()) {
 		bool placeholder_maintainer = false;

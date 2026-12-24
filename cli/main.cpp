@@ -12,9 +12,10 @@ void print_usage() {
 	          << "Usage:\n"
 	          << "  macroduck init <name> [--dir <path>] [--description <text>] [--repo <owner/repo>]\n"
 	          << "                        [--license <id>] [--maintainer <handle>] [--dedicated-schema]\n"
+	          << "                        [--excluded-platforms <list>] [--opt-in-platforms <list>]\n"
 	          << "                        [--macroduck-repo <owner/repo>] [--macroduck-ref <ref>]\n"
 	          << "                        [--macroduck-sha256 <sha256>] [--with-description]\n"
-	          << "  macroduck check [dir] [--duckdb <path>] [--no-duckdb]\n"
+	          << "  macroduck check [dir] [--duckdb <path>] [--no-duckdb] [--github-output <path>]\n"
 	          << "  macroduck test [dir] [--duckdb <path>] [--extension <path>]\n"
 	          << "  macroduck description [dir] [--out <path>] [--ref <ref>] [--version <ver>]\n"
 	          << "                              [--with-comments]\n"
@@ -72,6 +73,10 @@ int main(int argc, char **argv) {
 				if (!take_flag_value(args, i, opts.maintainer)) return 1;
 			} else if (a == "--dedicated-schema") {
 				opts.dedicated_schema = true;
+			} else if (a == "--excluded-platforms") {
+				if (!take_flag_value(args, i, opts.excluded_platforms)) return 1;
+			} else if (a == "--opt-in-platforms") {
+				if (!take_flag_value(args, i, opts.opt_in_platforms)) return 1;
 			} else if (a == "--macroduck-repo") {
 				if (!take_flag_value(args, i, opts.macroduck_repo)) return 1;
 			} else if (a == "--macroduck-ref") {
@@ -106,6 +111,10 @@ int main(int argc, char **argv) {
 				if (!take_flag_value(args, i, opts.duckdb_bin)) return 1;
 			} else if (a == "--no-duckdb") {
 				opts.run_duckdb = false;
+			} else if (a == "--github-output") {
+				std::string val;
+				if (!take_flag_value(args, i, val)) return 1;
+				opts.github_output_path = val;
 			} else if (!a.empty() && a[0] == '-') {
 				std::cerr << "error: unknown flag '" << a << "'\n";
 				return 1;

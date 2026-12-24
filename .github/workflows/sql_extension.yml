@@ -7,9 +7,10 @@ on:
   workflow_call:
     inputs:
       extension_name:
-        description: Name of the DuckDB SQL extension
-        required: true
+        description: Name of the DuckDB SQL extension (defaults to extension.name in macroduck.toml)
+        required: false
         type: string
+        default: ''
       duckdb_version:
         description: DuckDB version tag (e.g. v2.0.1)
         required: false
@@ -46,12 +47,12 @@ on:
         type: boolean
         default: false
       exclude_archs:
-        description: Semicolon-separated list of architectures to exclude
+        description: Semicolon-separated list of architectures to exclude (overrides extension.excluded_platforms in macroduck.toml, which defaults to 'windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads'; pass 'none' to disable exclusions)
         required: false
         type: string
         default: ''
       opt_in_archs:
-        description: Semicolon-separated list of additional extension-ci-tools architectures to enable
+        description: Semicolon-separated list of additional extension-ci-tools architectures to enable (overrides extension.opt_in_platforms in macroduck.toml; pass 'none' to clear)
         required: false
         type: string
         default: ''
@@ -65,6 +66,10 @@ jobs:
   sql-test:
     name: SQL check & test
     runs-on: ubuntu-24.04
+    outputs:
+      extension_name: ${{ steps.validate.outputs.extension_name }}
+      exclude_archs: ${{ steps.validate.outputs.exclude_archs }}
+      opt_in_archs: ${{ steps.validate.outputs.opt_in_archs }}
     steps:
       - name: Checkout extension repository
         uses: actions/checkout@v4
@@ -127,11 +132,69 @@ jobs:
           echo "$duck_dir" >> "$GITHUB_PATH"
 
       - name: Validate and test SQL macros
+        id: validate
         env:
           MACRODUCK_BIN: ${{ steps.cli.outputs.downloaded == 'true' && steps.cli.outputs.bin || 'macroduck/build/macroduck' }}
+          INPUT_EXTENSION_NAME: ${{ inputs.extension_name }}
+          INPUT_EXCLUDE_ARCHS: ${{ inputs.exclude_archs }}
+          INPUT_OPT_IN_ARCHS: ${{ inputs.opt_in_archs }}
         run: |
-          "$MACRODUCK_BIN" check ext
+          set -euo pipefail
+          manifest_kv="${RUNNER_TEMP}/macroduck-manifest.env"
+          rm -f "$manifest_kv"
+
+          if "$MACRODUCK_BIN" --help | grep -q -- '--github-output'; then
+            "$MACRODUCK_BIN" check ext --github-output "$manifest_kv"
+          else
+            "$MACRODUCK_BIN" check ext
+          fi
           "$MACRODUCK_BIN" test ext
+
+          manifest_extension_name=""
+          manifest_excluded_platforms="windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads"
+          manifest_opt_in_platforms=""
+          if [ -f "$manifest_kv" ]; then
+            while IFS='=' read -r k v; do
+              case "$k" in
+                manifest_extension_name) manifest_extension_name="$v" ;;
+                manifest_excluded_platforms) manifest_excluded_platforms="$v" ;;
+                manifest_opt_in_platforms) manifest_opt_in_platforms="$v" ;;
+              esac
+            done < "$manifest_kv"
+          fi
+
+          if [ -n "$INPUT_EXTENSION_NAME" ] && [ -n "$manifest_extension_name" ] && [ "$INPUT_EXTENSION_NAME" != "$manifest_extension_name" ]; then
+            echo "error: workflow input extension_name ('${INPUT_EXTENSION_NAME}') does not match macroduck.toml extension.name ('${manifest_extension_name}')" >&2
+            exit 1
+          fi
+          effective_name="${manifest_extension_name:-$INPUT_EXTENSION_NAME}"
+          if [ -z "$effective_name" ]; then
+            echo "error: extension name could not be resolved from macroduck.toml or workflow inputs" >&2
+            exit 1
+          fi
+
+          if [ "$INPUT_EXCLUDE_ARCHS" = "none" ]; then
+            effective_exclude=""
+          elif [ -n "$INPUT_EXCLUDE_ARCHS" ]; then
+            effective_exclude="$INPUT_EXCLUDE_ARCHS"
+          else
+            effective_exclude="$manifest_excluded_platforms"
+          fi
+
+          if [ "$INPUT_OPT_IN_ARCHS" = "none" ]; then
+            effective_opt_in=""
+          elif [ -n "$INPUT_OPT_IN_ARCHS" ]; then
+            effective_opt_in="$INPUT_OPT_IN_ARCHS"
+          else
+            effective_opt_in="$manifest_opt_in_platforms"
+          fi
+
+          echo "Resolved target config: extension=${effective_name} exclude_archs='${effective_exclude}' opt_in_archs='${effective_opt_in}'"
+          {
+            echo "extension_name=${effective_name}"
+            echo "exclude_archs=${effective_exclude}"
+            echo "opt_in_archs=${effective_opt_in}"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Generate description.yml for community-extensions
         if: inputs.generate_description
@@ -157,10 +220,10 @@ jobs:
     with:
       duckdb_version: ${{ inputs.duckdb_version }}
       ci_tools_version: ${{ inputs.ci_tools_version }}
-      extension_name: ${{ inputs.extension_name }}
+      extension_name: ${{ needs.sql-test.outputs.extension_name }}
       reduced_ci_mode: auto
-      exclude_archs: ${{ inputs.exclude_archs }}
-      opt_in_archs: ${{ inputs.opt_in_archs }}
+      exclude_archs: ${{ needs.sql-test.outputs.exclude_archs }}
+      opt_in_archs: ${{ needs.sql-test.outputs.opt_in_archs }}
       runners: ${{ inputs.runners }}
 
   release:
@@ -174,7 +237,7 @@ jobs:
       - name: Download extension artifacts
         uses: actions/download-artifact@v4
         with:
-          pattern: ${{ inputs.extension_name }}-*-extension-*
+          pattern: ${{ needs.sql-test.outputs.extension_name }}-*-extension-*
           path: artifacts
 
       - name: Download description.yml artifact
@@ -186,7 +249,7 @@ jobs:
 
       - name: Stage release assets
         env:
-          EXT_NAME: ${{ inputs.extension_name }}
+          EXT_NAME: ${{ needs.sql-test.outputs.extension_name }}
           DUCKDB_VERSION: ${{ inputs.duckdb_version }}
         run: |
           set -euo pipefail

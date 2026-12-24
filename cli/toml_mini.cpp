@@ -42,6 +42,55 @@ std::string quote_toml_string(std::string_view s) {
 	return out;
 }
 
+bool normalize_platform_list(std::string_view raw, std::string &out, std::string &err) {
+	out.clear();
+	std::vector<std::string> seen;
+	std::size_t pos = 0;
+	while (pos <= raw.size()) {
+		const std::size_t semi = raw.find(';', pos);
+		const std::string_view slice =
+		    (semi == std::string_view::npos) ? raw.substr(pos) : raw.substr(pos, semi - pos);
+		const std::string tok = trim(slice);
+		if (!tok.empty()) {
+			const auto first = static_cast<unsigned char>(tok.front());
+			bool valid = (first >= 'a' && first <= 'z') || (first >= '0' && first <= '9');
+			for (const char ch : tok) {
+				const auto uch = static_cast<unsigned char>(ch);
+				if (!((uch >= 'a' && uch <= 'z') || (uch >= '0' && uch <= '9') || uch == '_' || uch == '-')) {
+					valid = false;
+					break;
+				}
+			}
+			if (!valid) {
+				err = "invalid platform identifier '" + tok +
+				      "' (use lowercase platform names separated by ';' or a TOML array)";
+				return false;
+			}
+			bool duplicate = false;
+			for (const auto &existing : seen) {
+				if (existing == tok) {
+					duplicate = true;
+					break;
+				}
+			}
+			if (!duplicate) {
+				seen.push_back(tok);
+			}
+		}
+		if (semi == std::string_view::npos) {
+			break;
+		}
+		pos = semi + 1;
+	}
+	for (std::size_t i = 0; i < seen.size(); ++i) {
+		if (i > 0) {
+			out.push_back(';');
+		}
+		out += seen[i];
+	}
+	return true;
+}
+
 namespace {
 
 struct TomlValue {
@@ -469,6 +518,24 @@ bool expect_array(const TomlValue &val, std::vector<std::string> &target, std::s
 	return true;
 }
 
+bool expect_platform_list(const TomlValue &val, std::string &target, std::string &err) {
+	if (val.kind == TomlValue::Kind::String) {
+		return normalize_platform_list(val.str, target, err);
+	}
+	if (val.kind == TomlValue::Kind::StringArray) {
+		std::string joined;
+		for (std::size_t i = 0; i < val.arr.size(); ++i) {
+			if (i > 0) {
+				joined.push_back(';');
+			}
+			joined += val.arr[i];
+		}
+		return normalize_platform_list(joined, target, err);
+	}
+	err = "expected semicolon-separated string or string array";
+	return false;
+}
+
 bool assign_field(Manifest &m,
                   const std::string &section,
                   const std::string &key,
@@ -497,7 +564,10 @@ bool assign_field(Manifest &m,
 		return expect_bool(value, m.dedicated_schema, err);
 	}
 	if (full == "extension.excluded_platforms" || full == "excluded_platforms") {
-		return expect_string(value, m.excluded_platforms, err);
+		return expect_platform_list(value, m.excluded_platforms, err);
+	}
+	if (full == "extension.opt_in_platforms" || full == "opt_in_platforms") {
+		return expect_platform_list(value, m.opt_in_platforms, err);
 	}
 	if (full == "repo.github") {
 		return expect_string(value, m.repo_github, err);
@@ -552,6 +622,26 @@ ParseResult parse_manifest_string(const std::string &content, const std::string 
 		if (!assign_field(res.manifest, section, key, val, field_err)) {
 			res.error = cur.format_error(key_line, "key '" + key + "': " + field_err);
 			return res;
+		}
+	}
+
+	if (!res.manifest.excluded_platforms.empty() && !res.manifest.opt_in_platforms.empty()) {
+		std::size_t pos = 0;
+		const std::string &opt = res.manifest.opt_in_platforms;
+		const std::string excl_wrapped = ";" + res.manifest.excluded_platforms + ";";
+		while (pos <= opt.size()) {
+			const std::size_t semi = opt.find(';', pos);
+			const std::string tok = (semi == std::string::npos) ? opt.substr(pos) : opt.substr(pos, semi - pos);
+			if (!tok.empty() && excl_wrapped.find(";" + tok + ";") != std::string::npos) {
+				res.error = source_name + ": platform '" + tok +
+				            "' cannot appear in both excluded_platforms and opt_in_platforms "
+				            "(remove it from excluded_platforms to enable it)";
+				return res;
+			}
+			if (semi == std::string::npos) {
+				break;
+			}
+			pos = semi + 1;
 		}
 	}
 

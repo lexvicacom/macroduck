@@ -1,5 +1,7 @@
 #pragma once
 
+#include "toml_mini.hpp"
+
 #include <filesystem>
 #include <string>
 
@@ -13,6 +15,8 @@ struct InitOptions {
 	std::string license = "MIT";
 	std::string maintainer = "your-github-handle";
 	bool dedicated_schema = false;
+	std::string excluded_platforms {kDefaultExcludedPlatforms};
+	std::string opt_in_platforms;
 	std::string macroduck_repo = "lexvicacom/macroduck";
 	std::string macroduck_ref = "main";
 	std::string macroduck_sha256;
@@ -23,6 +27,7 @@ struct CheckOptions {
 	std::filesystem::path dir = ".";
 	std::string duckdb_bin = "duckdb";
 	bool run_duckdb = true;
+	std::filesystem::path github_output_path;
 };
 
 struct TestOptions {

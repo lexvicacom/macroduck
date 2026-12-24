@@ -69,19 +69,20 @@ Requires CMake 3.20+ and a C++20 compiler. Builds derive their version from Git 
 Scaffold a new extension directory:
 
 ```bash
-macroduck init my_macros --dir ../my_macros --repo owner/my_macros --maintainer your-handle
+macroduck init my_macros
+cd my_macros
 ```
 
 Add your macros to `sql/macros.sql`, write tests in `test/sql/`, and run them against the DuckDB CLI:
 
 ```bash
-macroduck check ../my_macros
-macroduck test ../my_macros
+macroduck check .
+macroduck test .
 ```
 
 SQL files may only contain `CREATE MACRO` and `CREATE TABLE MACRO` statements (without catalogue prefixes). Define overloads in a single comma-separated `CREATE MACRO` statement, and use `--dedicated-schema` (or `DEDICATED_SCHEMA` in CMake) to scope macros to an extension schema.
 
-Edit the `.toml` configuration file to specify metadata, provide additional `.sql` files, etc.
+Edit `macroduck.toml` to specify metadata, target platforms (`excluded_platforms` and `opt_in_platforms`), additional `.sql` files, etc.
 
 [examples/sample_macros](examples/sample_macros) shows scalar macros, default and typed parameters, overloads, composition, and table macros working together.
 
@@ -100,7 +101,7 @@ duckdb -unsigned -c "LOAD 'path/to/my_macros.duckdb_extension'; SELECT my_macros
 
 ### Private builds via GitHub Actions
 
-The workflow scaffolded by `macroduck init` can build binaries for Linux, macOS, Windows (MSVC and MinGW), and WebAssembly. For an existing repo, add the reusable workflow to `.github/workflows/ci.yml`:
+The workflow scaffolded by `macroduck init` builds native binaries for Linux, macOS, and Windows (MSVC) by default. For an existing repo, add the reusable workflow to `.github/workflows/ci.yml`:
 
 ```yaml
 name: ci
@@ -123,7 +124,7 @@ jobs:
       publish_release: ${{ github.ref_type == 'tag' }}
 ```
 
-Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag builds DuckDB's default distribution matrix, including `windows_amd64_mingw`, `wasm_mvp`, `wasm_eh`, and `wasm_threads`. With `publish_release: true`, the workflow attaches one `<extension>-<duckdb-version>-<platform>.zip` per platform to the GitHub Release. Each ZIP contains the original `<extension>.duckdb_extension` or `<extension>.duckdb_extension.wasm` filename. Extract a native ZIP before loading the extension with DuckDB. Use the semicolon-separated `exclude_archs` and `opt_in_archs` inputs to customize the matrix.
+Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag builds the extension matrix configured in `macroduck.toml` — by default `excluded_platforms = "windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads"`, matching the `description.yml` generated for Community Extensions. Edit `excluded_platforms` (for example `""` to re-enable MinGW and WebAssembly) or set `opt_in_platforms` in `macroduck.toml` to change both your CI builds and Community Extensions descriptor together; the `exclude_archs` and `opt_in_archs` workflow inputs can override them per workflow if needed. With `publish_release: true`, the workflow attaches one `<extension>-<duckdb-version>-<platform>.zip` per platform to the GitHub Release, each containing the `<extension>.duckdb_extension` (or `.duckdb_extension.wasm`) binary.
 
 To add checks to an existing workflow, use the composite action:
 

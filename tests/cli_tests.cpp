@@ -97,6 +97,9 @@ extended_description = """Line one \
 	expect(res.manifest.sql_files.size() == 2 && res.manifest.sql_files[0] == "sql/[a]#1.sql",
 	       "multiline array with ']' and '#' in element failed");
 	expect(res.manifest.dedicated_schema, "dedicated_schema mismatch");
+	expect(res.manifest.excluded_platforms == "windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads",
+	       "default excluded_platforms mismatch");
+	expect(res.manifest.opt_in_platforms.empty(), "default opt_in_platforms should be empty");
 	expect(res.manifest.repo_github == "acme/cool-macros", "repo.github mismatch");
 	expect(res.manifest.repo_ref == "v1.2.3", "repo.ref mismatch");
 	expect(res.manifest.docs_hello_world == "SELECT cool_macros_hi('x'); # keep hash\n", "docs.hello_world mismatch");
@@ -107,6 +110,28 @@ extended_description = """Line one \
 	const auto lit_res = parse_manifest_string("name = '''raw\\n#literal''''\n", "lit.toml");
 	expect(lit_res.ok, lit_res.error);
 	expect(lit_res.manifest.name == "raw\\n#literal'", "multiline literal string failed");
+
+	// Platform list parsing (string & array normalization, clearing, opt-in, and conflict detection)
+	const auto plat_arr = parse_manifest_string(
+	    "[extension]\n"
+	    "name = \"p\"\n"
+	    "excluded_platforms = [\"windows_amd64_mingw\", \"wasm_mvp\", \"wasm_mvp\"]\n"
+	    "opt_in_platforms = \" osx_amd64 ; windows_arm64 \"\n",
+	    "plat.toml");
+	expect(plat_arr.ok, plat_arr.error);
+	expect(plat_arr.manifest.excluded_platforms == "windows_amd64_mingw;wasm_mvp",
+	       "array excluded_platforms normalization failed: " + plat_arr.manifest.excluded_platforms);
+	expect(plat_arr.manifest.opt_in_platforms == "osx_amd64;windows_arm64",
+	       "string opt_in_platforms normalization failed: " + plat_arr.manifest.opt_in_platforms);
+
+	const auto plat_clear = parse_manifest_string("excluded_platforms = \"\"\n", "clear.toml");
+	expect(plat_clear.ok && plat_clear.manifest.excluded_platforms.empty(),
+	       "empty excluded_platforms should clear defaults");
+
+	expect(!parse_manifest_string("excluded_platforms = \"wasm_mvp,wasm_eh\"\n").ok,
+	       "comma-separated platform string should fail");
+	expect(!parse_manifest_string("opt_in_platforms = \"wasm_eh\"\n").ok,
+	       "opt_in_platforms overlapping default excluded_platforms should fail");
 
 	// Negative TOML cases
 	expect(!parse_manifest_string("[extension\nname = \"a\"\n").ok, "unterminated section should fail");
@@ -278,6 +303,35 @@ static void test_description_and_init_options() {
 	expect(scaffolded.find("# EDIT:") != std::string::npos, "scaffolded description.yml missing EDIT hints");
 	expect(scaffolded.find("extension:") != std::string::npos && scaffolded.find("repo:") != std::string::npos,
 	       "scaffolded description.yml missing required YAML sections");
+	expect(scaffolded.find("excluded_platforms: \"windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads\"") !=
+	           std::string::npos,
+	       "scaffolded description.yml missing default excluded_platforms");
+
+	const auto custom_plat_dir = base / "custom_plat_ext";
+	InitOptions custom_plat_opts;
+	custom_plat_opts.name = "custom_plat_ext";
+	custom_plat_opts.dir = custom_plat_dir;
+	custom_plat_opts.excluded_platforms = "";
+	custom_plat_opts.opt_in_platforms = "osx_amd64";
+	custom_plat_opts.with_description = true;
+	expect(cmd_init(custom_plat_opts) == 0, "cmd_init with custom platforms failed");
+	const std::string custom_plat_yml = must_read(custom_plat_dir / "description.yml");
+	expect(custom_plat_yml.find("excluded_platforms:") == std::string::npos,
+	       "empty excluded_platforms should be omitted from description.yml");
+	expect(custom_plat_yml.find("opt_in_platforms: \"osx_amd64\"") != std::string::npos,
+	       "opt_in_platforms missing from description.yml");
+
+	CheckOptions gh_check;
+	gh_check.dir = desc_dir;
+	gh_check.run_duckdb = false;
+	gh_check.github_output_path = base / "gh_output.txt";
+	expect(cmd_check(gh_check) == 0, "cmd_check with github_output_path failed");
+	const std::string gh_out = must_read(gh_check.github_output_path);
+	expect(gh_out.find("manifest_extension_name=desc_ext\n") != std::string::npos &&
+	           gh_out.find("manifest_excluded_platforms=windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads\n") !=
+	               std::string::npos &&
+	           gh_out.find("manifest_opt_in_platforms=\n") != std::string::npos,
+	       "unexpected github_output contents: " + gh_out);
 
 	std::string err;
 	DescriptionOptions render_plain;
