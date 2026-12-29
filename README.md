@@ -96,7 +96,7 @@ macroduck init my_macros [--repo your-org-or-github-handle/your-extension] [--ma
 cd my_macros
 ```
 
-By default, `macroduck init` vendors the minimal runtime and CMake files directly into `vendor/macroduck/` (along with `vendor/macroduck/VERSION`), so extension builds have no runtime or `FetchContent` dependency on this repository. Pass `--fetch-content` to `init` to generate a `FetchContent`-based `CMakeLists.txt` instead.
+By default, `macroduck init` vendors the minimal runtime and CMake files directly into `vendor/macroduck/` (along with `vendor/macroduck/VERSION`), so extension builds have no runtime or `FetchContent` dependency on this repository.
 
 ### Updating vendored files
 
