@@ -80,6 +80,8 @@ macroduck check .
 macroduck test .
 ```
 
+`check` and `test` require the DuckDB CLI (`duckdb`, or `duckdb.exe` on Windows) on your `PATH`. If it is installed elsewhere, pass `--duckdb <path>`. To run static checks without DuckDB installed, pass `--no-duckdb` to `macroduck check`.
+
 SQL files may only contain `CREATE MACRO` and `CREATE TABLE MACRO` statements (without catalogue prefixes). Define overloads in a single comma-separated `CREATE MACRO` statement, and use `--dedicated-schema` (or `DEDICATED_SCHEMA` in CMake) to scope macros to an extension schema.
 
 Edit `macroduck.toml` to specify metadata, target platforms (`excluded_platforms` and `opt_in_platforms`), additional `.sql` files, etc.
