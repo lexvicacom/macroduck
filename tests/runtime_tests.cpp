@@ -272,6 +272,58 @@ void test_error_cases() {
 	    },
 	    "unknown macro",
 	    "unknown COMMENT ON MACRO target rejected");
+
+	// 9. Null chunk data pointer with non-zero size rejected
+	expect_throws_containing(
+	    []() {
+		    duckdb::DuckDB db(nullptr);
+		    duckdb::ExtensionLoader loader(*db.instance, "err_ext");
+		    const macroduck::SqlChunk chunk {"bad_chunk.sql", nullptr, 4};
+		    macroduck::RegisterSqlMacros(loader, &chunk, 1);
+	    },
+	    "null data pointer",
+	    "null chunk data with non-zero size rejected");
+
+	// 10. dedicated_schema rejects CREATE MACRO outside dedicated schema
+	expect_throws_containing(
+	    []() {
+		    duckdb::DuckDB db(nullptr);
+		    duckdb::ExtensionLoader loader(*db.instance, "scoped_ext");
+		    const auto chunk = make_chunk("escape.sql", "CREATE MACRO main.escaped(x) AS x;");
+		    macroduck::RegisterOptions opts;
+		    opts.dedicated_schema = true;
+		    macroduck::RegisterSqlMacros(loader, &chunk, 1, opts);
+	    },
+	    "outside dedicated schema",
+	    "dedicated_schema rejects CREATE MACRO in main");
+
+	// 11. dedicated_schema rejects COMMENT ON MACRO outside dedicated schema
+	expect_throws_containing(
+	    []() {
+		    duckdb::DuckDB db(nullptr);
+		    duckdb::ExtensionLoader loader(*db.instance, "scoped_ext");
+		    const auto chunk = make_chunk("escape_comment.sql", "COMMENT ON MACRO main.escaped IS 'nope';");
+		    macroduck::RegisterOptions opts;
+		    opts.dedicated_schema = true;
+		    macroduck::RegisterSqlMacros(loader, &chunk, 1, opts);
+	    },
+	    "outside dedicated schema",
+	    "dedicated_schema rejects COMMENT ON MACRO in main");
+
+	// 12. CREATE OR REPLACE MACRO cannot overwrite an existing catalog macro
+	expect_throws_containing(
+	    []() {
+		    duckdb::DuckDB db(nullptr);
+		    duckdb::ExtensionLoader first_loader(*db.instance, "first_ext");
+		    const auto first_chunk = make_chunk("first.sql", "CREATE MACRO existing_fn(x) AS x;");
+		    macroduck::RegisterSqlMacros(first_loader, &first_chunk, 1);
+
+		    duckdb::ExtensionLoader second_loader(*db.instance, "second_ext");
+		    const auto chunk = make_chunk("override.sql", "CREATE OR REPLACE MACRO existing_fn(x) AS x + 999;");
+		    macroduck::RegisterSqlMacros(second_loader, &chunk, 1);
+	    },
+	    "existing_fn",
+	    "CREATE OR REPLACE MACRO cannot overwrite existing catalog macro");
 }
 
 } // namespace

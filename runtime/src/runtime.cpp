@@ -31,10 +31,17 @@ struct MacroKey {
 };
 
 struct MacroKeyHash {
+	static void HashCombine(std::size_t &seed, std::size_t value) noexcept {
+		constexpr std::size_t kGoldenRatio =
+		    sizeof(std::size_t) >= 8 ? static_cast<std::size_t>(0x9e3779b97f4a7c15ULL)
+		                             : static_cast<std::size_t>(0x9e3779b9U);
+		seed ^= value + kGoldenRatio + (seed << 6U) + (seed >> 2U);
+	}
+
 	std::size_t operator()(const MacroKey &key) const noexcept {
 		std::size_t seed = std::hash<int> {}(static_cast<int>(key.type));
-		seed ^= std::hash<std::string> {}(key.schema) + 0x9e3779b9U + (seed << 6U) + (seed >> 2U);
-		seed ^= std::hash<std::string> {}(key.name) + 0x9e3779b9U + (seed << 6U) + (seed >> 2U);
+		HashCombine(seed, std::hash<std::string> {}(key.schema));
+		HashCombine(seed, std::hash<std::string> {}(key.name));
 		return seed;
 	}
 };
@@ -66,6 +73,7 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 
 	const duckdb::Identifier default_schema =
 	    options.dedicated_schema ? loader.GetRegisteredExtensionName() : duckdb::Identifier::DefaultSchema();
+	const std::string default_schema_lower = duckdb::StringUtil::Lower(default_schema.GetIdentifierName());
 
 	std::vector<duckdb::unique_ptr<duckdb::CreateMacroInfo>> merged;
 	std::unordered_map<MacroKey, std::size_t, MacroKeyHash> index_by_key;
@@ -74,6 +82,10 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 	for (std::size_t i = 0; i < chunk_count; ++i) {
 		const SqlChunk &chunk = chunks[i];
 		const char *chunk_name = chunk.name ? chunk.name : "<embedded>";
+		if (!chunk.data && chunk.size > 0) {
+			throw duckdb::InvalidInputException(
+			    "macroduck: SQL chunk '%s' has null data pointer with non-zero size", chunk_name);
+		}
 		std::string sql;
 		if (chunk.data && chunk.size > 0) {
 			sql.assign(reinterpret_cast<const char *>(chunk.data), chunk.size);
@@ -111,6 +123,13 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 				}
 				if (qname.Schema().empty()) {
 					comment_info.SetQualifiedName(qname.Catalog(), default_schema, qname.Name());
+				} else if (options.dedicated_schema &&
+				           duckdb::StringUtil::Lower(qname.Schema().GetIdentifierName()) != default_schema_lower) {
+					throw duckdb::InvalidInputException(
+					    "macroduck: schema-qualified macro names outside dedicated schema '%s' are not allowed ('%s' in '%s')",
+					    default_schema.GetIdentifierName(),
+					    qname.ToString(),
+					    chunk_name);
 				}
 				const std::string schema_str = comment_info.GetQualifiedName().Schema().GetIdentifierName();
 				const std::string name_str = comment_info.GetQualifiedName().Name().GetIdentifierName();
@@ -141,8 +160,13 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 				    chunk_name);
 			}
 
-			duckdb::unique_ptr<duckdb::CreateMacroInfo> info(
-			    static_cast<duckdb::CreateMacroInfo *>(create_stmt.info.release()));
+			auto *raw_macro_info = dynamic_cast<duckdb::CreateMacroInfo *>(create_stmt.info.get());
+			if (!raw_macro_info) {
+				throw duckdb::InvalidInputException(
+				    "macroduck: unexpected macro create info type (in '%s')", chunk_name);
+			}
+			create_stmt.info.release();
+			duckdb::unique_ptr<duckdb::CreateMacroInfo> info(raw_macro_info);
 
 			const auto &qname = info->GetQualifiedName();
 			if (!qname.Catalog().empty()) {
@@ -153,6 +177,13 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 			}
 			if (qname.Schema().empty()) {
 				info->SetSchema(default_schema);
+			} else if (options.dedicated_schema &&
+			           duckdb::StringUtil::Lower(qname.Schema().GetIdentifierName()) != default_schema_lower) {
+				throw duckdb::InvalidInputException(
+				    "macroduck: schema-qualified macro names outside dedicated schema '%s' are not allowed ('%s' in '%s')",
+				    default_schema.GetIdentifierName(),
+				    qname.ToString(),
+				    chunk_name);
 			}
 			const std::string schema_str = info->GetQualifiedName().Schema().GetIdentifierName();
 			const std::string name_str = info->GetQualifiedName().Name().GetIdentifierName();
@@ -215,6 +246,9 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 	}
 
 	for (auto &info : merged) {
+		if (info->on_conflict != duckdb::OnCreateConflict::IGNORE_ON_CONFLICT) {
+			info->on_conflict = duckdb::OnCreateConflict::ERROR_ON_CONFLICT;
+		}
 		loader.RegisterFunction(*info);
 	}
 }
