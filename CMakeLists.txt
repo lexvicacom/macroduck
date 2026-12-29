@@ -22,6 +22,35 @@ configure_file(
     @ONLY
 )
 
+set(MACRODUCK_VENDOR_REL_FILES
+    "cmake/embed_sql.cmake"
+    "cmake/macroduck.cmake"
+    "cmake/templates/extension.cpp.in"
+    "cmake/templates/extension.hpp.in"
+    "runtime/include/macroduck/runtime.hpp"
+    "runtime/src/runtime.cpp"
+    "LICENSE"
+)
+set(MACRODUCK_VENDOR_ABS_FILES "")
+foreach(_VF IN LISTS MACRODUCK_VENDOR_REL_FILES)
+    list(APPEND MACRODUCK_VENDOR_ABS_FILES "${CMAKE_CURRENT_SOURCE_DIR}/${_VF}")
+endforeach()
+string(REPLACE ";" "|" MACRODUCK_VENDOR_FILES_PIPE "${MACRODUCK_VENDOR_REL_FILES}")
+set(MACRODUCK_VENDOR_HEADER "${CMAKE_CURRENT_BINARY_DIR}/generated/macroduck_vendor.hpp")
+add_custom_command(
+    OUTPUT "${MACRODUCK_VENDOR_HEADER}"
+    COMMAND "${CMAKE_COMMAND}"
+        "-DOUTPUT_HEADER=${MACRODUCK_VENDOR_HEADER}"
+        "-DSOURCE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}"
+        "-DFILES_PIPE=${MACRODUCK_VENDOR_FILES_PIPE}"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_vendor.cmake"
+    DEPENDS
+        ${MACRODUCK_VENDOR_ABS_FILES}
+        "${CMAKE_CURRENT_SOURCE_DIR}/cmake/embed_vendor.cmake"
+    COMMENT "macroduck: embedding vendor runtime and CMake files"
+    VERBATIM
+)
+
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
 
 if(MSVC)
@@ -36,6 +65,7 @@ add_library(macroduck_cli_lib STATIC
     cli/process.cpp
     cli/sqllogictest.cpp
     cli/commands.cpp
+    "${MACRODUCK_VENDOR_HEADER}"
 )
 target_compile_features(macroduck_cli_lib PUBLIC cxx_std_20)
 set_target_properties(macroduck_cli_lib PROPERTIES

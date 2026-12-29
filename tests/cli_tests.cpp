@@ -162,6 +162,9 @@ static void test_sql_validator() {
 		CREATE OR REPLACE TEMP MACRO esc(s) AS replace(s, e'it\'s;fine', '');
 		CREATE MACRO IF NOT EXISTS my_schema.tagged(s) AS regexp_replace(s, $rx$foo;bar'baz$rx$, '');
 		CREATE TABLE MACRO tbl_m(x) AS SELECT x;
+		COMMENT ON MACRO slug IS 'URL-safe slug helper';
+		COMMENT ON MACRO TABLE tbl_m IS $$Returns x; as a row$$;
+		COMMENT ON MACRO my_schema.tagged IS NULL;
 		CREATE FUNCTION fn_alias(x) AS x + 1;
 		-- trailing comment only
 	)sql";
@@ -172,12 +175,18 @@ static void test_sql_validator() {
 	expect(!validate_macro_sql_text("CREATE TABLE t(x INT);", err), "CREATE TABLE should be rejected");
 	expect(!validate_macro_sql_text("CREATE VIEW v AS SELECT 1;", err), "CREATE VIEW should be rejected");
 	expect(!validate_macro_sql_text("CREATE MACRO ok(x) AS x; DROP MACRO ok;", err), "DROP MACRO should be rejected");
+	expect(!validate_macro_sql_text("COMMENT ON TABLE t IS 'nope';", err), "COMMENT ON TABLE should be rejected");
+	expect(!validate_macro_sql_text("COMMENT ON VIEW v IS 'nope';", err), "COMMENT ON VIEW should be rejected");
+	expect(!validate_macro_sql_text("COMMENT ON MACRO foo IS 123;", err), "non-string COMMENT ON MACRO should fail");
+	expect(!validate_macro_sql_text("COMMENT ON MACRO foo;", err), "incomplete COMMENT ON MACRO should fail");
 
 	// Catalog-qualified macro names must be rejected (matching runtime.cpp)
 	expect(!validate_macro_sql_text("CREATE MACRO temp.main.foo(x) AS x;", err),
 	       "catalog-qualified macro name should be rejected");
 	expect(!validate_macro_sql_text("CREATE MACRO \"memory\".\"main\".\"foo\"(x) AS x;", err),
 	       "quoted catalog-qualified macro name should be rejected");
+	expect(!validate_macro_sql_text("COMMENT ON MACRO temp.main.foo IS 'nope';", err),
+	       "catalog-qualified COMMENT ON MACRO should be rejected");
 
 	// Unterminated lexical constructs must be rejected
 	expect(!validate_macro_sql_text("CREATE MACRO f() AS 'unterminated;", err), "unterminated string should fail");
@@ -266,19 +275,50 @@ static void test_description_and_init_options() {
 	expect(cmd_init(plain_opts) == 0, "cmd_init without description failed");
 	expect(!std::filesystem::exists(plain_dir / "description.yml"), "unexpected description.yml created");
 	const std::string plain_cmake = must_read(plain_dir / "CMakeLists.txt");
-	expect(plain_cmake.find("archive/main.tar.gz") != std::string::npos,
-	       "default CMakeLists.txt should use archive/main.tar.gz");
-	expect(plain_cmake.find("DOWNLOAD_EXTRACT_TIMESTAMP TRUE") != std::string::npos,
-	       "default CMakeLists.txt missing DOWNLOAD_EXTRACT_TIMESTAMP TRUE");
-	expect(plain_cmake.find("GIT_REPOSITORY") == std::string::npos,
-	       "default CMakeLists.txt should not use GIT_REPOSITORY");
+	expect(plain_cmake.find("vendor/macroduck/cmake/macroduck.cmake") != std::string::npos,
+	       "default CMakeLists.txt should include vendored macroduck.cmake");
+	expect(plain_cmake.find("https://github.com/lexvicacom/macroduck (MIT License)") != std::string::npos,
+	       "default CMakeLists.txt missing macroduck attribution header");
+	expect(plain_cmake.find("FetchContent") == std::string::npos,
+	       "default CMakeLists.txt should not use FetchContent");
+	expect(std::filesystem::exists(plain_dir / "vendor/macroduck/cmake/macroduck.cmake"),
+	       "vendored macroduck.cmake missing");
+	expect(must_read(plain_dir / "vendor/macroduck/cmake/macroduck.cmake")
+	               .find("# Vendored by macroduck ") != std::string::npos,
+	       "vendored macroduck.cmake missing header banner");
+	expect(std::filesystem::exists(plain_dir / "vendor/macroduck/cmake/embed_sql.cmake"),
+	       "vendored embed_sql.cmake missing");
+	expect(std::filesystem::exists(plain_dir / "vendor/macroduck/runtime/src/runtime.cpp"),
+	       "vendored runtime.cpp missing");
+	expect(must_read(plain_dir / "vendor/macroduck/runtime/src/runtime.cpp")
+	               .find("// Vendored by macroduck ") != std::string::npos,
+	       "vendored runtime.cpp missing header banner");
+	expect(std::filesystem::exists(plain_dir / "vendor/macroduck/runtime/include/macroduck/runtime.hpp"),
+	       "vendored runtime.hpp missing");
+	expect(std::filesystem::exists(plain_dir / "vendor/macroduck/VERSION"),
+	       "vendored VERSION missing");
+
+	// Verify macroduck vendor restores modified vendored files and VERSION
+	const std::string orig_runtime = must_read(plain_dir / "vendor/macroduck/runtime/src/runtime.cpp");
+	must_write(plain_dir / "vendor/macroduck/runtime/src/runtime.cpp", "// stale\n");
+	must_write(plain_dir / "vendor/macroduck/VERSION", "0.0.0\n");
+	VendorOptions vendor_opts;
+	vendor_opts.dir = plain_dir;
+	expect(cmd_vendor(vendor_opts) == 0, "cmd_vendor failed");
+	expect(must_read(plain_dir / "vendor/macroduck/runtime/src/runtime.cpp") == orig_runtime,
+	       "cmd_vendor did not restore runtime.cpp");
+	expect(must_read(plain_dir / "vendor/macroduck/VERSION") == std::string(macroduck::kVersion) + "\n",
+	       "cmd_vendor did not update VERSION");
 
 	InitOptions tag_opts;
 	tag_opts.name = "tag_ext";
 	tag_opts.dir = tag_dir;
+	tag_opts.vendor = false;
 	tag_opts.macroduck_ref = "v0.1.0";
 	tag_opts.macroduck_sha256 = "deadbeef0123456789abcdef0123456789abcdef0123456789abcdef01234567";
-	expect(cmd_init(tag_opts) == 0, "cmd_init with tag ref failed");
+	expect(cmd_init(tag_opts) == 0, "cmd_init with --fetch-content tag ref failed");
+	expect(!std::filesystem::exists(tag_dir / "vendor"),
+	       "--fetch-content init should not create vendor directory");
 	const std::string tag_cmake = must_read(tag_dir / "CMakeLists.txt");
 	expect(tag_cmake.find("releases/download/v0.1.0/macroduck-v0.1.0-src.tar.gz") != std::string::npos,
 	       "tag CMakeLists.txt should use release source tarball URL");

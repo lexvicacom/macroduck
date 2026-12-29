@@ -1,13 +1,16 @@
 #include "macroduck/runtime.hpp"
 
 #include "duckdb/common/enums/on_create_conflict.hpp"
+#include "duckdb/common/enums/on_entry_not_found.hpp"
 #include "duckdb/common/exception.hpp"
 #include "duckdb/common/identifier.hpp"
 #include "duckdb/common/string_util.hpp"
 #include "duckdb/common/types.hpp"
 #include "duckdb/main/extension/extension_loader.hpp"
+#include "duckdb/parser/parsed_data/alter_table_info.hpp"
 #include "duckdb/parser/parsed_data/create_macro_info.hpp"
 #include "duckdb/parser/parser.hpp"
+#include "duckdb/parser/statement/alter_statement.hpp"
 #include "duckdb/parser/statement/create_statement.hpp"
 
 #include <unordered_map>
@@ -36,6 +39,14 @@ struct MacroKeyHash {
 	}
 };
 
+struct PendingComment {
+	MacroKey key;
+	std::string name;
+	std::string chunk_name;
+	duckdb::Value value;
+	duckdb::OnEntryNotFound if_not_found;
+};
+
 } // namespace
 
 void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
@@ -58,6 +69,7 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 
 	std::vector<duckdb::unique_ptr<duckdb::CreateMacroInfo>> merged;
 	std::unordered_map<MacroKey, std::size_t, MacroKeyHash> index_by_key;
+	std::vector<PendingComment> pending_comments;
 
 	for (std::size_t i = 0; i < chunk_count; ++i) {
 		const SqlChunk &chunk = chunks[i];
@@ -75,15 +87,58 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 		}
 
 		for (auto &stmt : parser.statements) {
+			if (stmt->type == duckdb::StatementType::ALTER_STATEMENT) {
+				auto &alter_stmt = stmt->Cast<duckdb::AlterStatement>();
+				if (!alter_stmt.info || alter_stmt.info->type != duckdb::AlterType::SET_COMMENT) {
+					throw duckdb::InvalidInputException(
+					    "macroduck: only CREATE MACRO / CREATE TABLE MACRO (and COMMENT ON MACRO) statements are allowed (in '%s')",
+					    chunk_name);
+				}
+				auto &comment_info = alter_stmt.info->Cast<duckdb::SetCommentInfo>();
+				if (comment_info.entry_catalog_type != duckdb::CatalogType::MACRO_ENTRY &&
+				    comment_info.entry_catalog_type != duckdb::CatalogType::TABLE_MACRO_ENTRY) {
+					throw duckdb::InvalidInputException(
+					    "macroduck: only CREATE MACRO / CREATE TABLE MACRO (and COMMENT ON MACRO) statements are allowed (in '%s')",
+					    chunk_name);
+				}
+
+				const auto &qname = comment_info.GetQualifiedName();
+				if (!qname.Catalog().empty()) {
+					throw duckdb::InvalidInputException(
+					    "macroduck: catalog-qualified macro names are not allowed ('%s' in '%s')",
+					    qname.ToString(),
+					    chunk_name);
+				}
+				if (qname.Schema().empty()) {
+					comment_info.SetQualifiedName(qname.Catalog(), default_schema, qname.Name());
+				}
+				const std::string schema_str = comment_info.GetQualifiedName().Schema().GetIdentifierName();
+				const std::string name_str = comment_info.GetQualifiedName().Name().GetIdentifierName();
+
+				MacroKey key {comment_info.entry_catalog_type,
+				              duckdb::StringUtil::Lower(schema_str),
+				              duckdb::StringUtil::Lower(name_str)};
+				pending_comments.push_back(PendingComment {
+				    std::move(key),
+				    name_str,
+				    chunk_name,
+				    comment_info.comment_value,
+				    comment_info.if_not_found,
+				});
+				continue;
+			}
+
 			if (stmt->type != duckdb::StatementType::CREATE_STATEMENT) {
 				throw duckdb::InvalidInputException(
-				    "macroduck: only CREATE MACRO / CREATE TABLE MACRO statements are allowed (in '%s')", chunk_name);
+				    "macroduck: only CREATE MACRO / CREATE TABLE MACRO (and COMMENT ON MACRO) statements are allowed (in '%s')",
+				    chunk_name);
 			}
 			auto &create_stmt = stmt->Cast<duckdb::CreateStatement>();
 			if (!create_stmt.info || (create_stmt.info->type != duckdb::CatalogType::MACRO_ENTRY &&
 			                          create_stmt.info->type != duckdb::CatalogType::TABLE_MACRO_ENTRY)) {
 				throw duckdb::InvalidInputException(
-				    "macroduck: only CREATE MACRO / CREATE TABLE MACRO statements are allowed (in '%s')", chunk_name);
+				    "macroduck: only CREATE MACRO / CREATE TABLE MACRO (and COMMENT ON MACRO) statements are allowed (in '%s')",
+				    chunk_name);
 			}
 
 			duckdb::unique_ptr<duckdb::CreateMacroInfo> info(
@@ -143,6 +198,20 @@ void RegisterSqlMacros(duckdb::ExtensionLoader &loader,
 				}
 			}
 		}
+	}
+
+	for (const auto &entry : pending_comments) {
+		auto it = index_by_key.find(entry.key);
+		if (it == index_by_key.end()) {
+			if (entry.if_not_found == duckdb::OnEntryNotFound::THROW_EXCEPTION) {
+				throw duckdb::InvalidInputException(
+				    "macroduck: COMMENT ON MACRO references unknown macro '%s' (in '%s')",
+				    entry.name,
+				    entry.chunk_name);
+			}
+			continue;
+		}
+		merged[it->second]->comment = entry.value;
 	}
 
 	for (auto &info : merged) {

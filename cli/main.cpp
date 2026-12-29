@@ -14,7 +14,8 @@ void print_usage() {
 	          << "                        [--license <id>] [--maintainer <handle>] [--dedicated-schema]\n"
 	          << "                        [--excluded-platforms <list>] [--opt-in-platforms <list>]\n"
 	          << "                        [--macroduck-repo <owner/repo>] [--macroduck-ref <ref>]\n"
-	          << "                        [--macroduck-sha256 <sha256>] [--with-description]\n"
+	          << "                        [--macroduck-sha256 <sha256>] [--fetch-content] [--with-description]\n"
+	          << "  macroduck vendor [dir]\n"
 	          << "  macroduck check [dir] [--duckdb <path>] [--no-duckdb] [--github-output <path>]\n"
 	          << "  macroduck test [dir] [--duckdb <path>] [--extension <path>]\n"
 	          << "  macroduck description [dir] [--out <path>] [--ref <ref>] [--version <ver>]\n"
@@ -83,6 +84,8 @@ int main(int argc, char **argv) {
 				if (!take_flag_value(args, i, opts.macroduck_ref)) return 1;
 			} else if (a == "--macroduck-sha256") {
 				if (!take_flag_value(args, i, opts.macroduck_sha256)) return 1;
+			} else if (a == "--fetch-content") {
+				opts.vendor = false;
 			} else if (a == "--with-description") {
 				opts.with_description = true;
 			} else if (!a.empty() && a[0] == '-') {
@@ -100,6 +103,25 @@ int main(int argc, char **argv) {
 			return 1;
 		}
 		return macroduck::cli::cmd_init(opts);
+	}
+
+	if (cmd == "vendor") {
+		macroduck::cli::VendorOptions opts;
+		bool dir_set = false;
+		for (std::size_t i = 0; i < args.size(); ++i) {
+			const std::string &a = args[i];
+			if (!a.empty() && a[0] == '-') {
+				std::cerr << "error: unknown flag '" << a << "'\n";
+				return 1;
+			} else if (!dir_set) {
+				opts.dir = a;
+				dir_set = true;
+			} else {
+				std::cerr << "error: unexpected positional argument '" << a << "'\n";
+				return 1;
+			}
+		}
+		return macroduck::cli::cmd_vendor(opts);
 	}
 
 	if (cmd == "check") {

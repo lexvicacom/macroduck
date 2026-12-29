@@ -113,6 +113,38 @@ void test_dedicated_schema() {
 	expect_query_val(con, "SELECT scoped_double(21)", "42");
 }
 
+void test_comments_on_macros() {
+	duckdb::DuckDB db(nullptr);
+	duckdb::ExtensionLoader loader(*db.instance, "comment_ext");
+
+	const macroduck::SqlChunk chunks[] = {
+	    make_chunk("01_comments_first.sql", R"sql(
+	        COMMENT ON MACRO dual_kind IS 'Scalar docs';
+	        COMMENT ON MACRO TABLE dual_kind IS 'Table docs';
+	        COMMENT ON MACRO cleared IS 'Temporary note';
+	    )sql"),
+	    make_chunk("02_macros.sql", R"sql(
+	        CREATE MACRO dual_kind(x) AS x + 1;
+	        CREATE MACRO dual_kind(x) AS TABLE SELECT x AS val;
+	        CREATE MACRO cleared(x) AS x;
+	        COMMENT ON MACRO CLEARED IS NULL;
+	    )sql"),
+	};
+
+	macroduck::RegisterSqlMacros(loader, chunks, 2);
+
+	duckdb::Connection con(db);
+	expect_query_val(con,
+	                 "SELECT comment FROM duckdb_functions() WHERE function_name = 'dual_kind' AND function_type = 'macro'",
+	                 "Scalar docs");
+	expect_query_val(con,
+	                 "SELECT comment FROM duckdb_functions() WHERE function_name = 'dual_kind' AND function_type = 'table_macro'",
+	                 "Table docs");
+	expect_query_val(con,
+	                 "SELECT COALESCE(comment, '<null>') FROM duckdb_functions() WHERE function_name = 'cleared'",
+	                 "<null>");
+}
+
 void test_empty_and_comment_only_chunks() {
 	duckdb::DuckDB db(nullptr);
 	duckdb::ExtensionLoader loader(*db.instance, "empty_ext");
@@ -207,6 +239,39 @@ void test_error_cases() {
 	    },
 	    "catalog-qualified macro names are not allowed",
 	    "catalog-qualified macro rejected");
+
+	// 6. Non-macro COMMENT ON rejected
+	expect_throws_containing(
+	    []() {
+		    duckdb::DuckDB db(nullptr);
+		    duckdb::ExtensionLoader loader(*db.instance, "err_ext");
+		    const auto chunk = make_chunk("bad_comment.sql", "COMMENT ON TABLE t IS 'nope';");
+		    macroduck::RegisterSqlMacros(loader, &chunk, 1);
+	    },
+	    "only CREATE MACRO / CREATE TABLE MACRO",
+	    "COMMENT ON TABLE rejected");
+
+	// 7. Catalog-qualified COMMENT ON MACRO rejected
+	expect_throws_containing(
+	    []() {
+		    duckdb::DuckDB db(nullptr);
+		    duckdb::ExtensionLoader loader(*db.instance, "err_ext");
+		    const auto chunk = make_chunk("cat_comment.sql", "COMMENT ON MACRO memory.main.foo IS 'nope';");
+		    macroduck::RegisterSqlMacros(loader, &chunk, 1);
+	    },
+	    "catalog-qualified macro names are not allowed",
+	    "catalog-qualified COMMENT ON MACRO rejected");
+
+	// 8. COMMENT ON MACRO targeting unknown macro rejected
+	expect_throws_containing(
+	    []() {
+		    duckdb::DuckDB db(nullptr);
+		    duckdb::ExtensionLoader loader(*db.instance, "err_ext");
+		    const auto chunk = make_chunk("missing_comment.sql", "COMMENT ON MACRO does_not_exist IS 'nope';");
+		    macroduck::RegisterSqlMacros(loader, &chunk, 1);
+	    },
+	    "unknown macro",
+	    "unknown COMMENT ON MACRO target rejected");
 }
 
 } // namespace
@@ -215,6 +280,7 @@ int main() {
 	test_embedded_sample_macros();
 	test_conflict_resolution_and_coexistence();
 	test_dedicated_schema();
+	test_comments_on_macros();
 	test_empty_and_comment_only_chunks();
 	test_error_cases();
 	std::cout << "All runtime unit tests passed.\n";

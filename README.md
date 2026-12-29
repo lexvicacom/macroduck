@@ -96,6 +96,35 @@ macroduck init my_macros [--repo your-org-or-github-handle/your-extension] [--ma
 cd my_macros
 ```
 
+By default, `macroduck init` vendors the minimal runtime and CMake files directly into `vendor/macroduck/` (along with `vendor/macroduck/VERSION`), so extension builds have no runtime or `FetchContent` dependency on this repository. Pass `--fetch-content` to `init` to generate a `FetchContent`-based `CMakeLists.txt` instead.
+
+### Updating vendored files
+
+`macroduck vendor` syncs `vendor/macroduck/` from the currently installed `macroduck` CLI (no network calls). To pull in a newer release:
+
+1. Update the `macroduck` CLI (re-run the installer from [Install CLI](#install-cli)):
+
+   ```bash
+   # macOS & Linux
+   curl -fsSL https://raw.githubusercontent.com/lexvicacom/macroduck/main/scripts/install.sh | sh
+   ```
+
+   ```powershell
+   # Windows (PowerShell)
+   irm https://raw.githubusercontent.com/lexvicacom/macroduck/main/scripts/install.ps1 | iex
+   ```
+
+2. Run `macroduck vendor` inside your extension repository:
+
+   ```bash
+   cd my_macros
+   macroduck vendor .
+   ```
+
+3. Review the diff (`git diff vendor/macroduck/`), run `macroduck check . && macroduck test .`, and commit the updated files.
+
+> Your `sql/`, `test/`, `macroduck.toml`, `CMakeLists.txt`, and CI workflow are not modified. If `CMakeLists.txt` still uses `FetchContent`, `macroduck vendor` prints the single-line `include(...)` change to switch to the vendored copy.
+
 Add your macros to `sql/macros.sql`, write tests in `test/sql/`, and run them against the DuckDB CLI:
 
 ```bash
@@ -105,7 +134,7 @@ macroduck test .
 
 `check` and `test` require the DuckDB CLI (`duckdb`, or `duckdb.exe` on Windows) on your `PATH`. If it is installed elsewhere, pass `--duckdb <path>`. To run static checks without DuckDB installed, pass `--no-duckdb` to `macroduck check`.
 
-SQL files may only contain `CREATE MACRO` and `CREATE TABLE MACRO` statements (without catalogue prefixes). Define overloads in a single comma-separated `CREATE MACRO` statement, and use `--dedicated-schema` (or `DEDICATED_SCHEMA` in CMake) to scope macros to an extension schema.
+SQL files may only contain `CREATE MACRO`, `CREATE TABLE MACRO`, `COMMENT ON MACRO`, and `COMMENT ON MACRO TABLE` statements (without catalogue prefixes). Use `COMMENT ON MACRO` / `COMMENT ON MACRO TABLE` to populate the `comment` column in `duckdb_functions()` (including on Community Extensions pages). Define overloads in a single comma-separated `CREATE MACRO` statement, and use `--dedicated-schema` (or `DEDICATED_SCHEMA` in CMake) to scope macros to an extension schema.
 
 Edit `macroduck.toml` to specify metadata, target platforms (`excluded_platforms` and `opt_in_platforms`), additional `.sql` files, etc.
 

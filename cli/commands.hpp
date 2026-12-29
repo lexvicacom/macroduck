@@ -15,6 +15,7 @@ struct InitOptions {
 	std::string license = "MIT";
 	std::string maintainer = "your-github-handle";
 	bool dedicated_schema = false;
+	bool vendor = true;
 	std::string excluded_platforms {kDefaultExcludedPlatforms};
 	std::string opt_in_platforms;
 	std::string macroduck_repo = "lexvicacom/macroduck";
@@ -44,11 +45,16 @@ struct DescriptionOptions {
 	bool with_comments = false;
 };
 
+struct VendorOptions {
+	std::filesystem::path dir = ".";
+};
+
 bool is_valid_extension_name(const std::string &name);
 bool validate_macro_sql_text(const std::string &sql, std::string &error);
 std::string render_description_yml(const DescriptionOptions &options, std::string &error);
 
 int cmd_init(const InitOptions &options);
+int cmd_vendor(const VendorOptions &options);
 int cmd_check(const CheckOptions &options);
 int cmd_test(const TestOptions &options);
 int cmd_description(const DescriptionOptions &options);
