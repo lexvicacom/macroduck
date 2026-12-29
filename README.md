@@ -15,7 +15,7 @@ Sharing DuckDB SQL macros has usually meant choosing one of two reasonable, but 
 1. **Share SQL scripts.** Scripts are easy to publish. Fetching them at runtime depends on live URLs and executes whatever SQL they serve. Running persistent `CREATE MACRO` statements also changes the database and requires a writable connection.
 2. **Maintain a C++ extension.** This gives users a native extension binary, but extension authors have to maintain C++ wrappers and a DuckDB build setup alongside their SQL.
 
-`macroduck` fills that gap while DuckDB evolves. It is a little counter-intuitive to produce a full binary extension to simply load a few KB of macro SQL is possibly a little heavy handed. Despite that, there's some advantages.
+`macroduck` fills that gap while DuckDB evolves. Producing a full binary extension just to load a few KB of macro SQL can feel a little heavy-handed, but it comes with real advantages:
 
 - **Author in pure SQL.** Keep macros in `.sql` files and tests in `.test` files. With the prebuilt `macroduck` and `duckdb` CLIs, you can validate and test locally without a C++ compiler. `macroduck` generates the C++ wrapper for DuckDB 2.0+ and the GitHub Actions workflow can compile extensions for multiple platforms.
 - **Native distribution model**: Ship a whole library of macros as a single `.duckdb_extension` via DuckDB Community Extensions or your own private repository. Users run `INSTALL` and `LOAD`, and DuckDB fetches the matching binary for their version and platform.
@@ -98,6 +98,21 @@ cd my_macros
 
 By default, `macroduck init` vendors the minimal runtime and CMake files directly into `vendor/macroduck/` (along with `vendor/macroduck/VERSION`), so extension builds have no runtime or `FetchContent` dependency on this repository.
 
+Add your macros to `sql/macros.sql`, write tests in `test/sql/`, and run them against the DuckDB CLI:
+
+```bash
+macroduck check .
+macroduck test .
+```
+
+`check` and `test` require the DuckDB CLI (`duckdb`, or `duckdb.exe` on Windows) on your `PATH`. If it is installed elsewhere, pass `--duckdb <path>`. To run static checks without DuckDB installed, pass `--no-duckdb` to `macroduck check`.
+
+SQL files may only contain `CREATE MACRO`, `CREATE TABLE MACRO`, `COMMENT ON MACRO`, and `COMMENT ON MACRO TABLE` statements (without catalogue prefixes). Use `COMMENT ON MACRO` / `COMMENT ON MACRO TABLE` to populate the `comment` column in `duckdb_functions()` (including on Community Extensions pages). Define overloads in a single comma-separated `CREATE MACRO` statement, and use `--dedicated-schema` (or `DEDICATED_SCHEMA` in CMake) to scope macros to an extension schema.
+
+Edit `macroduck.toml` to specify metadata, target platforms (`excluded_platforms` and `opt_in_platforms`), additional `.sql` files, and SQL examples. If you add extra `.sql` files, list them in both `macroduck.toml` (`sql_files`) and `CMakeLists.txt` (`SQL_FILES`).
+
+[examples/sample_macros](examples/sample_macros) shows scalar macros, default and typed parameters, overloads, composition, and table macros working together.
+
 ### Updating vendored files
 
 `macroduck vendor` syncs `vendor/macroduck/` from the currently installed `macroduck` CLI (no network calls). To pull in a newer release:
@@ -124,21 +139,6 @@ By default, `macroduck init` vendors the minimal runtime and CMake files directl
 3. Review the diff (`git diff vendor/macroduck/`), run `macroduck check . && macroduck test .`, and commit the updated files.
 
 > Your `sql/`, `test/`, `macroduck.toml`, `CMakeLists.txt`, and CI workflow are not modified. If `CMakeLists.txt` still uses `FetchContent`, `macroduck vendor` prints the single-line `include(...)` change to switch to the vendored copy.
-
-Add your macros to `sql/macros.sql`, write tests in `test/sql/`, and run them against the DuckDB CLI:
-
-```bash
-macroduck check .
-macroduck test .
-```
-
-`check` and `test` require the DuckDB CLI (`duckdb`, or `duckdb.exe` on Windows) on your `PATH`. If it is installed elsewhere, pass `--duckdb <path>`. To run static checks without DuckDB installed, pass `--no-duckdb` to `macroduck check`.
-
-SQL files may only contain `CREATE MACRO`, `CREATE TABLE MACRO`, `COMMENT ON MACRO`, and `COMMENT ON MACRO TABLE` statements (without catalogue prefixes). Use `COMMENT ON MACRO` / `COMMENT ON MACRO TABLE` to populate the `comment` column in `duckdb_functions()` (including on Community Extensions pages). Define overloads in a single comma-separated `CREATE MACRO` statement, and use `--dedicated-schema` (or `DEDICATED_SCHEMA` in CMake) to scope macros to an extension schema.
-
-Edit `macroduck.toml` to specify metadata, target platforms (`excluded_platforms` and `opt_in_platforms`), additional `.sql` files, etc.
-
-[examples/sample_macros](examples/sample_macros) shows scalar macros, default and typed parameters, overloads, composition, and table macros working together.
 
 ## Running and distributing extensions
 
@@ -206,7 +206,7 @@ INSTALL my_macros FROM community;
 LOAD my_macros;
 ```
 
-For reproducible Community Extensions builds, pin `macroduck` in your `CMakeLists.txt` to a tagged release source tarball and its SHA-256 hash.
+Vendored builds (the `macroduck init` default) are already self-contained for Community Extensions. If you use `--no-vendor` (`FetchContent`), pin `macroduck` in your `CMakeLists.txt` to a tagged release source tarball and its SHA-256 hash.
 
 ## How it works
 
@@ -214,9 +214,9 @@ For reproducible Community Extensions builds, pin `macroduck` in your `CMakeList
 
 The standalone [CLI](cli/) scaffolds projects, validates and tests macros, and generates Community Extensions descriptors. The [reusable workflow](.github/workflows/sql_extension.yml) and [composite action](action.yml) use release binaries for tags and build the CLI from source for branches or commits.
 
-### Pinned `CMakeLists.txt` example
+### Generated `CMakeLists.txt` example
 
-Downstream extension repos use a short `CMakeLists.txt` generated by `macroduck init`:
+By default, `macroduck init` generates a short `CMakeLists.txt` that includes the vendored `cmake/macroduck.cmake`:
 
 ```cmake
 cmake_minimum_required(VERSION 3.20)
@@ -224,14 +224,7 @@ cmake_minimum_required(VERSION 3.20)
 if(DEFINED MACRODUCK_SOURCE_DIR AND EXISTS "${MACRODUCK_SOURCE_DIR}/cmake/macroduck.cmake")
     include("${MACRODUCK_SOURCE_DIR}/cmake/macroduck.cmake")
 else()
-    include(FetchContent)
-    FetchContent_Declare(
-        macroduck
-        URL https://github.com/lexvicacom/macroduck/releases/download/v0.1.0/macroduck-v0.1.0-src.tar.gz
-        URL_HASH SHA256=<sha256-from-release-SHA256SUMS.txt>
-        DOWNLOAD_EXTRACT_TIMESTAMP TRUE
-    )
-    FetchContent_MakeAvailable(macroduck)
+    include("${CMAKE_CURRENT_LIST_DIR}/vendor/macroduck/cmake/macroduck.cmake")
 endif()
 
 macroduck_sql_extension(
@@ -239,9 +232,11 @@ macroduck_sql_extension(
     VERSION "0.1.0"
     DESCRIPTION "My SQL macros"
     SQL_FILES
-        sql/macros.sql
+    sql/macros.sql
 )
 ```
+
+If you pass `--no-vendor`, the `else()` branch uses `FetchContent` instead to download a release tarball (where you can pin `URL_HASH SHA256=<sha256-from-release-SHA256SUMS.txt>`).
 
 ## Compiling an extension locally
 

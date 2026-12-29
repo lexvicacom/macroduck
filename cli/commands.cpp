@@ -598,27 +598,33 @@ std::string render_init_readme(const InitOptions &options) {
 	std::ostringstream readme;
 	readme << "# " << options.name << "\n\n";
 	readme << options.description << "\n\n";
+	readme << "Built with [macroduck](https://github.com/lexvicacom/macroduck) — author your macros in SQL while macroduck and GitHub Actions handle the DuckDB build.\n\n";
 	readme << R"markdown(## Develop and build
 
-Install the CLI on macOS (Apple Silicon) or Linux using `install.sh`.
+Install the `macroduck` CLI on macOS (Apple Silicon) or Linux:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lexvicacom/macroduck/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/lexvicacom/macroduck/main/scripts/install.sh | sh
 ```
 
-For Windows and other installation options, see the [MacroDuck instructions](https://github.com/lexvicacom/macroduck).
+For Windows and other installation options, see the [macroduck instructions](https://github.com/lexvicacom/macroduck). You will also need `duckdb` on your `PATH` to run tests locally.
 
-1. Edit `sql/macros.sql` to define your macros. Update `test/sql/)markdown" << options.name << R"markdown(.test` to exercise them.
-2. Customize `macroduck.toml` with your extension metadata, including your GitHub repository, maintainers, target platforms, and SQL examples.
-3. Review `.github/workflows/ci.yml` and adjust the workflow settings for your repository. By default, CI validates and tests your macros and builds unsigned extension binaries when you push a `v*` tag.
+1. Edit `sql/macros.sql` to define your macros (only `CREATE MACRO`, `CREATE TABLE MACRO`, and `COMMENT ON MACRO [TABLE]` statements are allowed). If you add more `.sql` files, list them in both `macroduck.toml` (`sql_files`) and `CMakeLists.txt` (`SQL_FILES`).
+2. Update `test/sql/)markdown" << options.name << R"markdown(.test` to exercise your macros.
+3. Customize `macroduck.toml` with your extension metadata, including your GitHub repository, maintainers, target platforms, and SQL examples.
+4. Review `.github/workflows/ci.yml` and adjust the workflow settings for your repository. By default, CI validates and tests your macros and builds unsigned extension binaries when you push a `v*` tag.
 
-Run these commands from your extension checkout to validate and test your macros.
+Run these commands from your extension checkout to validate and test your macros:
 
 ```bash
 macroduck check .
 macroduck test .
 ```
-
+)markdown";
+	if (options.vendor) {
+		readme << "\nTo update the vendored runtime in `vendor/macroduck/` after upgrading the `macroduck` CLI, run `macroduck vendor`.\n";
+	}
+	readme << R"markdown(
 ## Try an unsigned build
 
 Push a `v*` tag to build unsigned binaries. Download the native binary for your DuckDB version and platform from the workflow artifacts. To also attach binaries to the GitHub Release, enable `publish_release: true` and grant the workflow `contents: write` permission. Run the command from the download directory and replace the filename with the one you downloaded.
