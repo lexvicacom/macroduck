@@ -2,7 +2,7 @@
 
 > Quackaging your macros
 
-macroduck lets you safely distribute your gold-quality macros for fun and profit.
+macroduck lets you safely and reliably distribute your precious macros for fun and profit.
 
 ![Scrooge McDuck](https://media.giphy.com/media/13yNFN1TlNCjC0/200w.gif)
 
@@ -10,19 +10,53 @@ macroduck lets you safely distribute your gold-quality macros for fun and profit
 
 `macroduck` is a small CLI and GitHub Action for developing and distributing DuckDB SQL macros as native extensions.
 
-Sharing DuckDB SQL macros has usually meant choosing one of two approaches.
+Sharing DuckDB SQL macros has usually meant choosing one of two reasonable, but suboptimal approaches.
 
 1. **Share SQL scripts.** Scripts are easy to publish. Fetching them at runtime depends on live URLs and executes whatever SQL they serve. Running persistent `CREATE MACRO` statements also changes the database and requires a writable connection.
 2. **Maintain a C++ extension.** This gives users a native extension binary, but extension authors have to maintain C++ wrappers and a DuckDB build setup alongside their SQL.
 
-`macroduck` fills that gap while DuckDB evolves. I concede, a several-MiB binary extension to simply load a few KB of macro SQL is possibly a little heavy handed. Despite that, there's some advantages.
+`macroduck` fills that gap while DuckDB evolves. It is a little counter-intuitive to produce a full binary extension to simply load a few KB of macro SQL is possibly a little heavy handed. Despite that, there's some advantages.
 
 - **Author in pure SQL.** Keep macros in `.sql` files and tests in `.test` files. With the prebuilt `macroduck` and `duckdb` CLIs, you can validate and test locally without a C++ compiler. `macroduck` generates the C++ wrapper for DuckDB 2.0+ and the GitHub Actions workflow can compile extensions for multiple platforms.
 - **Native distribution model**: Ship a whole library of macros as a single `.duckdb_extension` via DuckDB Community Extensions or your own private repository. Users run `INSTALL` and `LOAD`, and DuckDB fetches the matching binary for their version and platform.
 - **Verified signatures and offline execution**: DuckDB verifies cryptographic signatures on load for both Community Extensions and self-signed private repositories, and installed extensions run completely offline with zero runtime HTTP calls. [DuckDB extension distribution](https://duckdb.org/docs/current/extensions/extension_distribution)
 - **Clean catalogue guarantees**: Macros register at load time as temporary internal system entries (optionally scoped to a dedicated schema), so they work on read-only databases and leave `.duckdb` files untouched.
 
-## Install
+## GitHub Action
+
+Add validation and tests for your SQL macro extension to any GitHub Actions workflow. The action downloads the prebuilt `macroduck` CLI (or builds it from source for branches/commits) and the DuckDB CLI automatically. For local authoring, see [Install CLI](#install-cli) and [Quick start](#quick-start).
+
+```yaml
+- uses: actions/checkout@v4
+- uses: lexvicacom/macroduck@v0.1.0
+  with:
+    command: check-and-test # or: check | test | description
+    duckdb-version: v2.0.1
+```
+
+For full multi-platform native extension builds and release publishing, use the [reusable workflow](#private-builds-via-github-actions) instead.
+
+### Inputs
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `command` | `check-and-test` | Command to run: `check`, `test`, `check-and-test`, or `description`. |
+| `path` | `.` | Path to the extension directory. |
+| `duckdb-version` | `v2.0.1` | DuckDB CLI version tag (used by `check`, `test`, and `check-and-test`). |
+| `extension-path` | `""` | Path to a compiled `.duckdb_extension` binary (optional, for `test` / `check-and-test`). |
+| `description-out` | `""` | Output path for `description.yml` (optional, for `description`). |
+| `description-ref` | `""` | Override `repo.ref` in `description.yml` (for example, a commit SHA). |
+| `description-version` | `""` | Override `extension.version` in `description.yml`. |
+| `description-comments` | `"false"` | Include `# EDIT:` submission instructions in `description.yml`. |
+| `macroduck-version` | `""` | Release tag of `lexvicacom/macroduck` to download (defaults to the action ref). |
+
+### Outputs
+
+| Output | Description |
+| --- | --- |
+| `description-path` | Path to the generated `description.yml` when `description-out` is set. |
+
+## Install CLI
 
 ### macOS & Linux
 
@@ -50,17 +84,6 @@ Every GitHub Release includes prebuilt binaries and `SHA256SUMS.txt`:
 | Linux ARM64 | `macroduck-linux-arm64` |
 | macOS Apple Silicon | `macroduck-osx-arm64` |
 | Windows x86-64 | `macroduck-windows-amd64.exe` |
-
-### Build from source
-
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --config Release
-ctest --test-dir build -C Release --output-on-failure
-./build/macroduck --version
-```
-
-Requires CMake 3.20+ and a C++20 compiler. Builds derive their version from Git tags or archive metadata. Override it with `-DMACRODUCK_VERSION=0.1.0`. When a DuckDB 2.0+ C++ package is available, `ctest` also compiles and runs the C++ runtime tests (`-DMACRODUCK_BUILD_RUNTIME_TESTS=OFF` to skip).
 
 ## Quick start
 
@@ -126,17 +149,9 @@ jobs:
       publish_release: ${{ github.ref_type == 'tag' }}
 ```
 
-Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag builds the extension matrix configured in `macroduck.toml` — by default `excluded_platforms = "windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads"`, matching the `description.yml` generated for Community Extensions. Edit `excluded_platforms` (for example `""` to re-enable MinGW and WebAssembly) or set `opt_in_platforms` in `macroduck.toml` to change both your CI builds and Community Extensions descriptor together; the `exclude_archs` and `opt_in_archs` workflow inputs can override them per workflow if needed. With `publish_release: true`, the workflow attaches one `<extension>-<duckdb-version>-<platform>.zip` per platform to the GitHub Release, each containing the `<extension>.duckdb_extension` (or `.duckdb_extension.wasm`) binary.
+Pull requests and branch pushes run `macroduck check` and `macroduck test` using the DuckDB CLI. Pushing a `v*` tag builds the extension matrix configured in `macroduck.toml` (by default `excluded_platforms = "windows_amd64_mingw;wasm_mvp;wasm_eh;wasm_threads"`, matching the `description.yml` generated for Community Extensions). Edit `excluded_platforms` (for example `""` to re-enable MinGW and WebAssembly) or set `opt_in_platforms` in `macroduck.toml` to change both your CI builds and Community Extensions descriptor together; the `exclude_archs` and `opt_in_archs` workflow inputs can override them per workflow if needed. With `publish_release: true`, the workflow attaches one `<extension>-<duckdb-version>-<platform>.zip` per platform to the GitHub Release, each containing the `<extension>.duckdb_extension` (or `.duckdb_extension.wasm`) binary.
 
-To add checks to an existing workflow, use the composite action:
-
-```yaml
-- uses: actions/checkout@v4
-- uses: lexvicacom/macroduck@v0.1.0
-  with:
-    command: check-and-test # or: check | test | description
-    duckdb-version: v2.0.1
-```
+To run checks or generate `description.yml` inside an existing workflow instead, use the [composite action](#github-action).
 
 ### Sign your own releases in GitHub Actions
 
@@ -212,6 +227,17 @@ make release
 If you already have those checkouts elsewhere, point at them with `DUCKDB_SRCDIR=/path/to/duckdb CI_TOOLS_DIR=/path/to/extension-ci-tools make release`. To build against a local `macroduck` checkout instead of downloading a release tarball, add `EXT_FLAGS="-DMACRODUCK_SOURCE_DIR=/path/to/macroduck"`.
 
 The compiled binary lands at `build/release/extension/my_macros/my_macros.duckdb_extension`.
+
+## Building macroduck from source
+
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
+./build/macroduck --version
+```
+
+Requires CMake 3.20+ and a C++20 compiler. Builds derive their version from Git tags or archive metadata. Override it with `-DMACRODUCK_VERSION=0.1.0`. When a DuckDB 2.0+ C++ package is available, `ctest` also compiles and runs the C++ runtime tests (`-DMACRODUCK_BUILD_RUNTIME_TESTS=OFF` to skip).
 
 ## License
 
